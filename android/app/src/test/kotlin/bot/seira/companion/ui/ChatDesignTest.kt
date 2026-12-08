@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
 import androidx.test.core.app.ApplicationProvider
 import bot.seira.companion.core.Bot
+import bot.seira.companion.core.CardOutcome
 import bot.seira.companion.core.Chat
 import bot.seira.companion.core.Fleet
 import bot.seira.companion.core.Message
@@ -181,6 +182,35 @@ class ChatDesignTest {
         compose.onNodeWithText("Allow").assertIsEnabled()
     }
 
+    @Test
+    fun `pending skill review starts expanded and toggles collapsed on tap`() {
+        val preview = "Reads the invoice folder."
+        showApproval(skill = skillRequest(sha256 = hash, preview = preview))
+        compose.onNodeWithText(preview).assertExists()
+
+        compose.onNodeWithText("Review the complete SKILL.md").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText(preview).assertDoesNotExist()
+
+        compose.onNodeWithText("Review the complete SKILL.md").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText(preview).assertExists()
+    }
+
+    @Test
+    fun `settled skill review starts collapsed and expands on tap`() {
+        val preview = "Reads the invoice folder."
+        showApproval(
+            skill = skillRequest(sha256 = hash, preview = preview),
+            outcome = CardOutcome.Allowed,
+        )
+        compose.onNodeWithText(preview).assertDoesNotExist()
+
+        compose.onNodeWithText("Review the complete SKILL.md").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText(preview).assertExists()
+    }
+
     // The stream
 
     @Test
@@ -250,7 +280,7 @@ class ChatDesignTest {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) { MessageRow(chat, message) }
     }
 
-    private fun showApproval(skill: SkillRequestCardData?) {
+    private fun showApproval(skill: SkillRequestCardData?, outcome: CardOutcome? = null) {
         val card = OptionCard(
             title = "Approval needed",
             subtitle = "Send the March invoices to Dina Pratama",
@@ -258,6 +288,7 @@ class ChatDesignTest {
             requestId = "p",
             tool = "Bash",
             requestType = "permission",
+            outcome = outcome,
             skillRequest = skill,
         )
         showRow(Message("q", Message.Role.BOT, Message.Kind.OPTIONS, 1.0, card = card))
