@@ -28,7 +28,6 @@ import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
 import androidx.test.core.app.ApplicationProvider
 import bot.seira.companion.core.Bot
-import bot.seira.companion.core.CardOutcome
 import bot.seira.companion.core.Chat
 import bot.seira.companion.core.Fleet
 import bot.seira.companion.core.Message
@@ -202,7 +201,7 @@ class ChatDesignTest {
         val preview = "Reads the invoice folder."
         showApproval(
             skill = skillRequest(sha256 = hash, preview = preview),
-            outcome = CardOutcome.Allowed,
+            answered = "allow",
         )
         compose.onNodeWithText(preview).assertDoesNotExist()
 
@@ -280,15 +279,15 @@ class ChatDesignTest {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) { MessageRow(chat, message) }
     }
 
-    private fun showApproval(skill: SkillRequestCardData?, outcome: CardOutcome? = null) {
+    private fun showApproval(skill: SkillRequestCardData?, answered: String? = null) {
         val card = OptionCard(
             title = "Approval needed",
             subtitle = "Send the March invoices to Dina Pratama",
             options = listOf("Allow", "Deny"),
+            answered = answered,
             requestId = "p",
             tool = "Bash",
             requestType = "permission",
-            outcome = outcome,
             skillRequest = skill,
         )
         showRow(Message("q", Message.Role.BOT, Message.Kind.OPTIONS, 1.0, card = card))
