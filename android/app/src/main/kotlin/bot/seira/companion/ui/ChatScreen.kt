@@ -600,8 +600,6 @@ private fun LoadedChat(
         streaming = streaming, reasoning = reasoning, busy = chat.busy, detail = activityDetail, typing = typing,
     )
     val liveText = streaming?.takeIf { tail == TranscriptTail.STREAM }
-    // The status line's words: the newest in-between message while Hidden and working
-    // (streamed reply tokens stay in the transcript bubble).
     val liveStatus = if (chat.busy && activityDetail == ActivityDetail.HIDDEN) {
         live.latest
     } else {

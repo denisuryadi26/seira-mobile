@@ -1389,7 +1389,6 @@ private fun CardContent(
     var armed by armedState
     // The full request behind a short card, collapsed until asked for.
     var showingDetails by remember(message.id) { mutableStateOf(false) }
-    // Skill proposals stay open while pending review, then collapse once settled.
     var showingSkillReview by remember(message.id, card.isPending) { mutableStateOf(card.isPending) }
     // A question's answer in the person's own words.
     var typedAnswer by remember(message.id) { mutableStateOf("") }
@@ -1486,7 +1485,15 @@ private fun CardContent(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable(role = Role.Button) { showingSkillReview = !showingSkillReview },
+                            .clickable(role = Role.Button) { showingSkillReview = !showingSkillReview }
+                            .localizedSemantics(
+                                stateDescription = {
+                                    stringResource(
+                                        if (showingSkillReview) R.string.mobile_a11y_expanded
+                                        else R.string.mobile_a11y_collapsed,
+                                    )
+                                },
+                            ),
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {

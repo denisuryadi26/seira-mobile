@@ -28,8 +28,6 @@ import kotlin.test.assertTrue
 class LiveTailTest {
     @Test
     fun `hidden reasoning keeps answer tokens and otherwise falls back to busy state`() {
-        // Streamed answer tokens always render in the transcript bubble, even at Hidden;
-        // reasoning alone stays hidden and falls back to the typing dots while busy.
         assertEquals(TranscriptTail.STREAM, LiveTail.of("Answer", "Thinking", true, ActivityDetail.HIDDEN))
         assertEquals(TranscriptTail.STREAM, LiveTail.of("Answer", "Thinking", false, ActivityDetail.HIDDEN))
         assertEquals(TranscriptTail.WORKING, LiveTail.of(null, "Thinking", true, ActivityDetail.HIDDEN))
@@ -114,7 +112,6 @@ class LiveTailTest {
             TranscriptTail.WORKING,
             LiveTail.of(streaming = null, reasoning = null, busy = true, typing = true),
         )
-        // A stream or reasoning on screen wins over the row whatever the rule says.
         assertEquals(
             TranscriptTail.STREAM,
             LiveTail.of("Answer", null, busy = true, detail = ActivityDetail.HIDDEN, typing = false),
