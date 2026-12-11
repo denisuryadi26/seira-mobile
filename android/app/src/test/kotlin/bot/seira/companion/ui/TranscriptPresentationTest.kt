@@ -292,7 +292,7 @@ class TranscriptPresentationTest {
             flow {
                 emit(StreamFrame(Frame.Hello(cursor = "fixture:1", resumed = false), seq = 1))
                 if (reasoning) emit(StreamFrame(Frame.Runtime(RuntimeEvent("content.delta", fixture.threadId, "Reviewing the build", "reasoning_text")), seq = 2))
-                if (streaming != null) emit(StreamFrame(Frame.Runtime(RuntimeEvent("content.delta", fixture.threadId, streaming)), seq = 3))
+                if (streaming != null) emit(StreamFrame(Frame.Runtime(RuntimeEvent("content.delta", fixture.threadId, streaming, "assistant_text")), seq = 3))
                 awaitCancellation()
             }
         }
