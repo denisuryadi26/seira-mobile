@@ -45,6 +45,18 @@ class BotActionRulesTest {
     }
 
     @Test
+    fun `an admin sees only the supported bot actions`() {
+        val bot = bot("t1", tasks = listOf(task("t1"), task("t2")).joinToString(","))
+        assertEquals(
+            listOf(
+                BotAction.NEW_THREAD, BotAction.PIN, BotAction.MARK_UNREAD, BotAction.MARK_ALL_READ,
+                BotAction.MOVE, BotAction.PAUSE, BotAction.PAUSE_ALL, BotAction.COPY_ID, BotAction.DELETE_ALL,
+            ),
+            BotActionRules.visible(bot, canAdminister = true, pause = PauseState()),
+        )
+    }
+
+    @Test
     fun `pausing shows for an admin once the pause state is known`() {
         val known = PauseState()
         assertFalse(BotAction.PAUSE in BotActionRules.visible(bot("t1"), canAdminister = false, pause = known))

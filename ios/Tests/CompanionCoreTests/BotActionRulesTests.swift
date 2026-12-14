@@ -26,6 +26,14 @@ final class BotActionRulesTests: XCTestCase {
         XCTAssertTrue(BotActionRules.visible(for: bot(threadId: "t1")).contains(.copyID))
     }
 
+    func testAnAdminSeesOnlyTheSupportedBotActions() {
+        let bot = bot(threadId: "t1", tasks: [task("t1"), task("t2")])
+        XCTAssertEqual(
+            BotActionRules.visible(for: bot, canAdminister: true, pause: PauseState()),
+            [.newThread, .pin, .markUnread, .markAllRead, .move, .pause, .pauseAll, .copyID, .deleteAll]
+        )
+    }
+
     func testPausingShowsForAnAdminOnceThePauseStateIsKnown() {
         let known = PauseState()
         XCTAssertFalse(BotActionRules.visible(for: bot(threadId: "t1"), canAdminister: false, pause: known).contains(.pause))
