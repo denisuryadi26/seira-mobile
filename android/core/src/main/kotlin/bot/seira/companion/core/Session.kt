@@ -2460,16 +2460,40 @@ class Session(
      * `perform {}` helper is deliberately not used here or below: it writes
      * `actionError`, which raises the global "Something went wrong" dialog
      * over a bar that has its own place for errors.
+     *
+     * [runtime] is the computer that the person called. When the phone serves
+     * another one by now, no request is sent.
      */
-    suspend fun startLiveCall(botId: String, threadId: String, sdp: String): LiveCallStart =
-        liveCallRequest { source ->
+    suspend fun startLiveCall(botId: String, threadId: String, sdp: String, runtime: RuntimeBinding? = null): LiveCallStart =
+        liveCallRequest(runtime) { source ->
             val answer = source.startLiveCall(botId, threadId, sdp)
-            if (_connection.value?.id != source.connection.id) {
+            if (_connection.value?.id != source.connection.id || (runtime != null && !isCurrent(runtime))) {
                 if (answer is LiveCallStart.Started) runCatching { source.endLiveCall(answer.call.callId) }
-                throw APIError.Transport("The computer changed while the call was starting.")
+                throw APIError.Transport(CALL_COMPUTER_CHANGED)
             }
             answer
         }
+
+    /**
+     * [startLiveCall] for a call that the person answered with [access]. Nothing is sent when the
+     * phone does not serve [access] any more. A call returned after [access] ended is closed on
+     * the computer, and the start fails.
+     */
+    suspend fun startLiveCall(botId: String, threadId: String, sdp: String, access: AccessBinding): LiveCallStart {
+        val source = clientFor(access) ?: throw APIError.Transport(CALL_COMPUTER_CHANGED)
+        val answer = try {
+            source.startLiveCall(botId, threadId, sdp)
+        } catch (error: APIError) {
+            // Only the live computer's 401 may mark this session revoked.
+            if (error.isUnauthorized) access.runtime.markUnauthorized()
+            throw error
+        }
+        if (!isServing(access)) {
+            if (answer is LiveCallStart.Started) runCatching { source.endLiveCall(answer.call.callId) }
+            throw APIError.Transport(CALL_COMPUTER_CHANGED)
+        }
+        return answer
+    }
 
     /**
      * Hang up on the computer — this phone's own call, or another device's
@@ -2481,11 +2505,15 @@ class Session(
      * A 404 means the computer no longer runs that call. If the line here
      * still shows it running, a frame was missed: the line is read again
      * rather than guessed at, as the desktop and the iPhone do.
+     *
+     * With [expected], the request goes only to that computer: nothing is
+     * sent when the phone serves another one, so an old call id never
+     * reaches a new computer.
      */
-    suspend fun endLiveCall(callId: String): LiveCallState? {
-        val binding = runtimeBinding() ?: return null
+    suspend fun endLiveCall(callId: String, expected: RuntimeBinding? = null): LiveCallState? {
+        val binding = expected ?: runtimeBinding() ?: return null
         val ended = try {
-            liveCallRequest { it.endLiveCall(callId) }
+            liveCallRequest(expected) { it.endLiveCall(callId) }
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
@@ -2525,8 +2553,10 @@ class Session(
     suspend fun updateLiveSettings(patch: LiveSettingsPatch): LiveSettings =
         liveCallRequest { it.updateLiveSettings(patch) }
 
-    private suspend fun <T> liveCallRequest(body: suspend (CompanionClient) -> T): T {
+    private suspend fun <T> liveCallRequest(expected: RuntimeBinding? = null, body: suspend (CompanionClient) -> T): T {
         val (activeClient, binding) = bound() ?: throw APIError.Transport(OFFLINE_MESSAGE)
+        // The client and its binding come from one step, so a switch after this check cannot change the receiver.
+        if (expected != null && binding != expected) throw APIError.Transport(CALL_COMPUTER_CHANGED)
         return try {
             body(activeClient)
         } catch (error: APIError) {
@@ -3860,6 +3890,7 @@ class Session(
         const val INVALID_PAIRING_LINK_MESSAGE =
             "That pairing invitation is not valid. Start pairing again on your computer."
         const val THREAD_GONE_MESSAGE = "That thread is no longer on your computer."
+        private const val CALL_COMPUTER_CHANGED = "The computer changed while the call was starting."
         const val OFFLINE_MESSAGE = "This computer is offline."
         const val RELOAD_MEMORY_MESSAGE = "Reload this memory and try again."
         const val QUEUED_STEER_UNSUPPORTED_MESSAGE =

@@ -7,6 +7,7 @@ import bot.seira.companion.core.APIError
 import bot.seira.companion.core.LiveCallStart
 import bot.seira.companion.core.LiveCallState
 import bot.seira.companion.core.LiveCallStatus
+import bot.seira.companion.core.Session
 import bot.seira.companion.ui.LiveCallRules
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -423,6 +424,34 @@ class LiveCallManagerTest {
         assertNull(f.transport.accepted)
         assertEquals(LiveCallPhase.IDLE, f.manager.state.value.phase)
         assertEquals("c1", f.manager.state.value.callId)
+    }
+
+    @Test
+    fun `late cleanup keeps the first runtime after a new call attempt`() = runTest {
+        val f = Fixture(this)
+        val firstResponse = CompletableDeferred<Unit>()
+        f.api.gate = firstResponse
+        val first = Session.AccessBinding(f.api.served, 0)
+        f.manager.start("b1", "t1", "Ada", grant, first.runtime, first)
+        runCurrent()
+        assertEquals(listOf(first), f.api.accessStarts)
+        f.manager.hangUp()
+
+        val second = Session.AccessBinding(Session.RuntimeBinding("computer-2", 2), 0)
+        f.api.served = second.runtime
+        f.api.gate = CompletableDeferred<Unit>()
+        f.manager.start("b2", "t2", "Bea", grant, second.runtime, second)
+        runCurrent()
+        assertEquals(listOf(first, second), f.api.accessStarts)
+
+        firstResponse.complete(Unit)
+        runCurrent()
+
+        assertEquals(listOf<Session.RuntimeBinding?>(first.runtime), f.api.endTargets)
+        assertTrue(f.api.ends.isEmpty(), "the new computer must not receive the old call ID")
+        assertEquals(LiveCallPhase.STARTING, f.manager.state.value.phase)
+        assertEquals("t2", f.manager.state.value.threadId)
+        assertNull(f.manager.state.value.callId)
     }
 
     @Test
@@ -984,6 +1013,213 @@ class LiveCallManagerTest {
         assertEquals(0, f.transport.closes)
     }
 
+    /** The link has not reported the switch yet: the call itself must see it. */
+    @Test
+    fun `a switch while the microphone sheet is up starts nothing`() = runTest {
+        val f = Fixture(this)
+        val answers = mutableListOf<(Boolean) -> Unit>()
+        f.manager.start("b1", "t1", "Ada", MicrophoneAccess { answers += it }, f.api.served)
+        f.api.served = Session.RuntimeBinding("computer-2", 2)
+        answers.single()(true)
+        runCurrent()
+        assertEquals(LiveCallPhase.IDLE, f.manager.state.value.phase)
+        assertEquals(0, f.transport.offers)
+        assertTrue(f.api.starts.isEmpty())
+    }
+
+    @Test
+    fun `a switch while the offer is built sends nothing`() = runTest {
+        val f = Fixture(this)
+        val offer = CompletableDeferred<Unit>()
+        f.transport.offerGate = offer
+        f.manager.start("b1", "t1", "Ada", grant, f.api.served)
+        runCurrent()
+        assertEquals(1, f.transport.offers)
+        f.api.served = Session.RuntimeBinding("computer-2", 2)
+        offer.complete(Unit)
+        runCurrent()
+        assertEquals(LiveCallPhase.IDLE, f.manager.state.value.phase)
+        assertEquals(1, f.audio.ends, "the microphone and the audio focus are released")
+        assertTrue(f.api.starts.isEmpty())
+    }
+
+    @Test
+    fun `access that ends while the microphone sheet is up starts nothing on the same computer`() = runTest {
+        val f = Fixture(this)
+        val answers = mutableListOf<(Boolean) -> Unit>()
+        val answered = Session.AccessBinding(f.api.served, 0)
+        f.manager.start("b1", "t1", "Ada", MicrophoneAccess { answers += it }, answered.runtime, answered)
+        f.api.accessLosses = 1
+        answers.single()(true)
+        runCurrent()
+        assertEquals(LiveCallPhase.IDLE, f.manager.state.value.phase)
+        assertEquals(0, f.transport.offers)
+        assertTrue(f.api.starts.isEmpty())
+    }
+
+    @Test
+    fun `access that ends while the offer is built sends nothing on the same computer`() = runTest {
+        val f = Fixture(this)
+        val offer = CompletableDeferred<Unit>()
+        f.transport.offerGate = offer
+        val answered = Session.AccessBinding(f.api.served, 0)
+        f.manager.start("b1", "t1", "Ada", grant, answered.runtime, answered)
+        runCurrent()
+        assertEquals(1, f.transport.offers)
+        f.api.accessLosses = 1
+        offer.complete(Unit)
+        runCurrent()
+        assertEquals(LiveCallPhase.IDLE, f.manager.state.value.phase)
+        assertEquals(1, f.audio.ends, "the microphone and the audio focus are released")
+        assertTrue(f.api.starts.isEmpty())
+    }
+
+    @Test
+    fun `a call returned after access ended on the same computer is closed`() = runTest {
+        val f = Fixture(this)
+        val created = CompletableDeferred<Unit>()
+        f.api.gate = created
+        val answered = Session.AccessBinding(f.api.served, 0)
+        f.manager.start("b1", "t1", "Ada", grant, answered.runtime, answered)
+        runCurrent()
+        assertEquals(listOf(answered), f.api.accessStarts)
+        f.api.accessLosses = 1
+        created.complete(Unit)
+        runCurrent()
+        assertEquals(LiveCallPhase.IDLE, f.manager.state.value.phase)
+        assertEquals(listOf("c1"), f.api.ends)
+        assertEquals(1, f.audio.ends, "the microphone and the audio focus are released")
+    }
+
+    @Test
+    fun `access that ends while the answer goes in ends the call on the same computer`() = runTest {
+        val f = Fixture(this)
+        val applied = CompletableDeferred<Unit>()
+        f.transport.acceptGate = applied
+        val answered = Session.AccessBinding(f.api.served, 0)
+        f.manager.start("b1", "t1", "Ada", grant, answered.runtime, answered)
+        runCurrent()
+        assertEquals(listOf(answered), f.api.accessStarts)
+        f.api.accessLosses = 1
+        runCurrent()
+        assertEquals(LiveCallPhase.IDLE, f.manager.state.value.phase)
+        assertEquals(listOf("c1"), f.api.ends, "the computer that created the call ends it")
+        assertEquals(1, f.audio.ends, "the microphone and the audio focus are released")
+        applied.complete(Unit)
+        requireNotNull(f.transport.listener).onChannelOpen()
+        f.api.serverCall.value = call.copy(status = LiveCallStatus.LIVE)
+        runCurrent()
+        assertEquals(LiveCallPhase.IDLE, f.manager.state.value.phase, "a late channel does not make the call Live")
+        assertEquals(listOf("c1"), f.api.ends)
+        assertEquals(listOf<Session.RuntimeBinding?>(answered.runtime), f.api.endTargets, "the hang-up names the call's own computer")
+    }
+
+    @Test
+    fun `the microphone stays disabled when access ends while the answer goes in`() = runTest {
+        val f = Fixture(this)
+        val applied = CompletableDeferred<Unit>()
+        f.transport.acceptGate = applied
+        val answered = Session.AccessBinding(f.api.served, 0)
+        f.manager.start("b1", "t1", "Ada", grant, answered.runtime, answered)
+        runCurrent()
+        // The person unmutes during setup: the track does not start.
+        f.manager.setMuted(true)
+        f.manager.setMuted(false)
+        assertNull(f.transport.muted, "no mute change reaches the track before the access check")
+        f.api.accessLosses = 1
+        applied.complete(Unit)
+        runCurrent()
+        assertEquals(LiveCallPhase.IDLE, f.manager.state.value.phase)
+        assertNull(f.transport.muted, "the track was never enabled")
+        assertEquals(1, f.transport.closes)
+    }
+
+    @Test
+    fun `a mute set during setup applies once the answer is in and access passes`() = runTest {
+        val f = Fixture(this)
+        val applied = CompletableDeferred<Unit>()
+        f.transport.acceptGate = applied
+        val answered = Session.AccessBinding(f.api.served, 0)
+        f.manager.start("b1", "t1", "Ada", grant, answered.runtime, answered)
+        runCurrent()
+        f.manager.setMuted(true)
+        assertNull(f.transport.muted)
+        applied.complete(Unit)
+        runCurrent()
+        assertEquals(true, f.transport.muted, "the track opens as the person set it: muted")
+        assertEquals(LiveCallPhase.STARTING, f.manager.state.value.phase)
+    }
+
+    @Test
+    fun `a hang-up after a switch of computers is not sent to the new computer`() = runTest {
+        val f = Fixture(this)
+        val called = f.api.served
+        f.manager.start("b1", "t1", "Ada", grant, called)
+        runCurrent()
+        f.goLive()
+        // The switch lands between the check and the request: the request still names the call's computer.
+        f.api.served = Session.RuntimeBinding("computer-2", 2)
+        f.manager.hangUp()
+        runCurrent()
+        assertEquals(listOf<Session.RuntimeBinding?>(called), f.api.endTargets)
+        assertTrue(f.api.ends.isEmpty(), "the old call id never reaches the new computer")
+    }
+
+    @Test
+    fun `access that ends after the start response and before the channel opens never goes Live`() = runTest {
+        val f = Fixture(this)
+        val answered = Session.AccessBinding(f.api.served, 0)
+        f.manager.start("b1", "t1", "Ada", grant, answered.runtime, answered)
+        runCurrent()
+        assertEquals(FakeApi.ANSWER, f.transport.accepted)
+        assertEquals(LiveCallPhase.STARTING, f.manager.state.value.phase)
+        f.api.accessLosses = 1
+        runCurrent()
+        requireNotNull(f.transport.listener).onChannelOpen()
+        f.api.serverCall.value = call.copy(status = LiveCallStatus.LIVE)
+        runCurrent()
+        assertEquals(LiveCallPhase.IDLE, f.manager.state.value.phase)
+        assertEquals(listOf("c1"), f.api.ends)
+        assertEquals(1, f.transport.closes, "the local media is closed")
+    }
+
+    @Test
+    fun `a short loss of access that no report shows still stops the call before Live`() = runTest {
+        val f = Fixture(this)
+        val answered = Session.AccessBinding(f.api.served, 0)
+        f.manager.start("b1", "t1", "Ada", grant, answered.runtime, answered)
+        runCurrent()
+        f.api.quietLosses = true
+        f.api.accessLosses = 1
+        runCurrent()
+        assertEquals(LiveCallPhase.STARTING, f.manager.state.value.phase)
+        requireNotNull(f.transport.listener).onChannelOpen()
+        f.api.serverCall.value = call.copy(status = LiveCallStatus.LIVE)
+        runCurrent()
+        assertEquals(LiveCallPhase.IDLE, f.manager.state.value.phase)
+        assertEquals(listOf("c1"), f.api.ends)
+        assertEquals(1, f.transport.closes, "the local media is closed")
+    }
+
+    @Test
+    fun `a call answered after access ended does not start`() = runTest {
+        val f = Fixture(this)
+        f.api.accessLosses = 1
+        f.manager.start("b1", "t1", "Ada", grant, f.api.served, Session.AccessBinding(f.api.served, 0))
+        runCurrent()
+        assertEquals(LiveCallPhase.IDLE, f.manager.state.value.phase)
+        assertEquals(0, f.transport.offers)
+    }
+
+    @Test
+    fun `a call for a computer that the phone left does not start`() = runTest {
+        val f = Fixture(this)
+        f.manager.start("b1", "t1", "Ada", grant, Session.RuntimeBinding("computer-2", 0))
+        runCurrent()
+        assertEquals(LiveCallPhase.IDLE, f.manager.state.value.phase)
+        assertEquals(0, f.transport.offers)
+    }
+
     // ------------------------------------------------------------ background
 
     @Test
@@ -1155,6 +1391,7 @@ class LiveCallManagerTest {
         var closes = 0
         var offerGate: CompletableDeferred<Unit>? = null
         var failOffer: Exception? = null
+        var acceptGate: CompletableDeferred<Unit>? = null
 
         override suspend fun offer(listener: LiveCallTransport.Listener): String {
             offers += 1
@@ -1167,6 +1404,7 @@ class LiveCallManagerTest {
         }
 
         override suspend fun accept(answerSdp: String) {
+            acceptGate?.await()
             if (closes > 0) throw IllegalStateException("closed")
             if (rejectAnswer) throw IllegalStateException("setDescription failed: Failed to set remote answer sdp")
             accepted = answerSdp
@@ -1204,7 +1442,33 @@ class LiveCallManagerTest {
         override val serverCall = MutableStateFlow<LiveCallState?>(null)
         override val link = MutableStateFlow(LiveCallLink(computerId = "computer-1", signedIn = true))
 
-        override suspend fun start(botId: String, threadId: String, sdp: String): LiveCallStart {
+        /** The computer that the phone serves. */
+        var served = Session.RuntimeBinding("computer-1", 1)
+
+        override fun isCurrent(runtime: Session.RuntimeBinding): Boolean = runtime == served
+
+        override val accessGeneration = MutableStateFlow(0)
+
+        /** True to end access without a report on [accessGeneration], as a missed short loss. */
+        var quietLosses = false
+
+        /** How many times access ended on [served]. */
+        var accessLosses = 0
+            set(value) {
+                field = value
+                if (!quietLosses) accessGeneration.value = value
+            }
+        val accessStarts = mutableListOf<Session.AccessBinding>()
+
+        override fun isServing(access: Session.AccessBinding): Boolean =
+            access.runtime == served && access.access == accessLosses
+
+        override suspend fun start(botId: String, threadId: String, sdp: String, access: Session.AccessBinding): LiveCallStart {
+            accessStarts += access
+            return start(botId, threadId, sdp, access.runtime)
+        }
+
+        override suspend fun start(botId: String, threadId: String, sdp: String, runtime: Session.RuntimeBinding?): LiveCallStart {
             starts += Triple(botId, threadId, sdp)
             gate?.await()
             return answer()
@@ -1213,6 +1477,16 @@ class LiveCallManagerTest {
         override suspend fun end(callId: String) {
             ends += callId
             endGate?.await()
+        }
+
+        /** The computer that each hang-up named, in order; null is the computer in use. */
+        val endTargets = mutableListOf<Session.RuntimeBinding?>()
+
+        /** As [Session.endLiveCall]: a hang-up for a computer that the phone left sends nothing. */
+        override suspend fun end(callId: String, expected: Session.RuntimeBinding?) {
+            endTargets += expected
+            if (expected != null && expected != served) return
+            end(callId)
         }
 
         companion object {

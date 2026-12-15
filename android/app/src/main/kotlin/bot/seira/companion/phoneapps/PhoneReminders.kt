@@ -25,6 +25,8 @@ internal class PhoneReminders(
     private val save: ((List<PhoneReminder>) -> List<PhoneReminder>) -> Unit = store::update,
     /** False when the phone may ring some minutes late. */
     private val exact: () -> Boolean = { true },
+    /** False in a build without Live calls. Its list "Calls" then shows notifications only. */
+    private val calls: Boolean = true,
     private val zone: () -> ZoneId = ZoneId::systemDefault,
     private val clock: () -> Long = System::currentTimeMillis,
     private val newId: () -> String = { UUID.randomUUID().toString() },
@@ -62,14 +64,16 @@ internal class PhoneReminders(
 
     private fun create(arguments: ToolArguments): JsonElement {
         val name = arguments.text("list")?.trim()?.takeIf { it.isNotEmpty() }
+        val list = name?.let { ReminderList.named(it) }
         val reminder = PhoneReminder(
             id = newId(),
             title = arguments.required("title").trim(),
             notes = arguments.text("notes")?.takeIf { it.isNotBlank() },
-            list = name?.let { ReminderList.named(it)?.title ?: it } ?: ReminderList.REMINDERS.title,
+            list = list?.title ?: name ?: ReminderList.REMINDERS.title,
             due = arguments.text("due")?.let { PhoneTime.millis(it, zone()) },
             createdAt = clock(),
             connectionId = connectionId,
+            scheduledCall = calls && list == ReminderList.CALLS,
         )
         change { ReminderRules.add(it, reminder, clock()) }
         return saved(reminder.id)
@@ -113,7 +117,7 @@ internal class PhoneReminders(
     }
 
     private fun lists() = buildJsonArray {
-        ReminderList.entries.forEach { list ->
+        ReminderList.entries.filter { calls || it != ReminderList.CALLS }.forEach { list ->
             add(
                 buildJsonObject {
                     put("name", list.title)

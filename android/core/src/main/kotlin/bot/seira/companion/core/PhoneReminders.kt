@@ -6,12 +6,14 @@ import kotlinx.serialization.Serializable
 enum class ReminderAlert(val wire: String, val meaning: String) {
     NOTIFICATION("notification", "shows a notification at the due time"),
     ALARM("alarm", "rings like an alarm clock at the due time until the person stops it"),
+    CALL("call", "rings like a phone call from Seira at the due time, and Answer starts a Live call; the title is the reason"),
 }
 
 /** The lists that exist without being made. Their names are part of what a bot reads, so they are not translated. */
 enum class ReminderList(val title: String, val alert: ReminderAlert) {
     REMINDERS("Reminders", ReminderAlert.NOTIFICATION),
     ALARMS("Alarms", ReminderAlert.ALARM),
+    CALLS("Calls", ReminderAlert.CALL),
     ;
 
     companion object {
@@ -33,9 +35,14 @@ data class PhoneReminder(
     val alertedDue: Long? = null,
     /** The saved connection of the computer whose bot set it. */
     val connectionId: String? = null,
+    val scheduledCall: Boolean = false,
 ) {
     val open: Boolean get() = completedAt == null
-    val alert: ReminderAlert get() = ReminderList.named(list)?.alert ?: ReminderAlert.NOTIFICATION
+    val alert: ReminderAlert get() = when {
+        scheduledCall -> ReminderAlert.CALL
+        ReminderList.named(list) == ReminderList.ALARMS -> ReminderAlert.ALARM
+        else -> ReminderAlert.NOTIFICATION
+    }
 
     /** The time of the alert that is still to come, or null. */
     val pendingAlert: Long? get() = due?.takeIf { open && it != alertedDue }
