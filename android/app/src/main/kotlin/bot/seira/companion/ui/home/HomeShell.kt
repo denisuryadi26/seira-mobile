@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import bot.seira.companion.BuildConfig
 import bot.seira.companion.R
 import bot.seira.companion.core.Session
+import bot.seira.companion.ui.ArchivedBots
 import bot.seira.companion.ui.CompanionNavigator
 import bot.seira.companion.ui.Destination
 import bot.seira.companion.ui.HomeTab
@@ -78,6 +79,7 @@ internal fun HomeShell(navigator: CompanionNavigator, callsEnabled: Boolean = Bu
     var showPlanUsage by remember { mutableStateOf(false) }
     val planSnapshot by environment.planUsage.snapshot.collectAsState()
     val canAdminister = connection?.canAdminister == true
+    val archiveAccess by session.archiveAccess.collectAsState()
     val planEngines = planSnapshot?.takeIf { it.connectionId == connection?.id }?.report?.engines.orEmpty()
     val planRings = remember(planEngines, canAdminister) {
         if (canAdminister) PlanUsageRules.rings(planEngines) else emptyList()
@@ -142,6 +144,7 @@ internal fun HomeShell(navigator: CompanionNavigator, callsEnabled: Boolean = Bu
             openExternal(context, SettingsPolicy.FEATURE_REQUEST_URL)
         },
         onPlanUsage = { showPlanUsage = true },
+        onArchivedBots = { go(Destination.ArchivedBots) },
         onSettings = { go(Destination.Settings) },
         onNew = {
             drawerOpen = false
@@ -160,6 +163,7 @@ internal fun HomeShell(navigator: CompanionNavigator, callsEnabled: Boolean = Bu
         canAdminister = canAdminister,
         planRings = planRings,
         showPublishedApps = advanced,
+        archivedBots = if (advanced && archiveAccess?.let(session::isServing) == true) ArchivedBots.of(state.bots).size else 0,
     )
 
     BackHandler(enabled = drawerOpen) { drawerOpen = false }

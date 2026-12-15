@@ -207,6 +207,9 @@ class Session(
      */
     private val runtimeLock = Any()
 
+    private val _archiveAccess = MutableStateFlow<AccessBinding?>(null)
+    val archiveAccess: StateFlow<AccessBinding?> = _archiveAccess.asStateFlow()
+
     private val _runtimeEpoch = MutableStateFlow(0)
 
     /**
@@ -261,6 +264,7 @@ class Session(
 
     /** Moves the epoch on. Call only inside [runtimeLock], together with the change that retires the runtime. */
     private fun retireRuntimeLocked() {
+        _archiveAccess.value = null
         _runtimeEpoch.value += 1
     }
 
@@ -1311,6 +1315,7 @@ class Session(
 
     /** Called when the app leaves the screen — deliberate disconnect so the cursor is known. */
     fun disconnect() {
+        synchronized(runtimeLock) { _archiveAccess.value = null }
         stopCredentialSends { true }
         _credentialResetGeneration.update { it + 1 }
         streamJob?.cancel()
@@ -1322,7 +1327,11 @@ class Session(
     /** [generation] is the one this stream was launched under; what it starts in the background checks it before writing. */
     private suspend fun runStream(generation: Int) {
         while (currentCoroutineContext().isActive) {
-            val activeClient = client ?: return
+            val activeClient = synchronized(runtimeLock) {
+                if (generation != streamGeneration) return
+                _archiveAccess.value = null
+                client ?: return
+            }
             _status.value = Status.Connecting
             val streamScope = CoroutineScope(currentCoroutineContext())
             val recovery = TurnRecovery()
@@ -1360,8 +1369,18 @@ class Session(
                                 hydrate(generation)
                                 _state.update { it.resetCursor(hello.cursor) }
                             }
-                            turnRecovery.value = recovery
-                            _status.value = Status.Live
+                            currentCoroutineContext().ensureActive()
+                            synchronized(runtimeLock) {
+                                if (generation != streamGeneration) return@collect
+                                turnRecovery.value = recovery
+                                _status.value = Status.Live
+                                val directAdmin = _connection.value?.let { it.pairedWithServer && it.canAdminister } == true
+                                _archiveAccess.value = if (hello.botArchiveRestore && directAdmin && activeClient === client) {
+                                    accessBinding()
+                                } else {
+                                    null
+                                }
+                            }
                             recoveryJob?.cancel()
                             recoveryJob = streamScope.launch {
                                 val binding = accessBinding() ?: return@launch
@@ -1425,6 +1444,9 @@ class Session(
                 val message = failureMessage(error)
                 _status.value = Status.Offline(_routeAdvice.value?.text ?: message)
             } finally {
+                synchronized(runtimeLock) {
+                    if (generation == streamGeneration) _archiveAccess.value = null
+                }
                 turnRecovery.compareAndSet(recovery, null)
                 recoveryJob?.cancel()
             }
@@ -2295,6 +2317,27 @@ class Session(
             if (error is CancellationException) throw error
             binding.reportError(error.message)
             null
+        }
+    }
+
+    enum class ArchiveResult { SAVED, FORBIDDEN, FAILED }
+
+    suspend fun setArchived(botId: String, archived: Boolean, expected: AccessBinding): ArchiveResult {
+        val activeClient = synchronized(runtimeLock) {
+            if (_status.value != Status.Live || !canAdminister || _archiveAccess.value != expected) return ArchiveResult.FAILED
+            clientFor(expected) ?: return ArchiveResult.FAILED
+        }
+        return try {
+            val updated = activeClient.setArchived(botId, archived)
+            currentCoroutineContext().ensureActive()
+            if (expected.runtime.commit { it.apply(Frame.Bot(updated)) }) ArchiveResult.SAVED else ArchiveResult.FAILED
+        } catch (error: Throwable) {
+            if (error is CancellationException) throw error
+            if (error is APIError.Status && error.code == 403 && isServing(expected)) {
+                ArchiveResult.FORBIDDEN
+            } else {
+                ArchiveResult.FAILED
+            }
         }
     }
 

@@ -665,6 +665,10 @@ public struct Bot: Codable, Hashable, Identifiable, Sendable {
     /// Desktop sidebar section. Missing or blank means the built-in Bots area.
     public var section: String?
     public var chiefOfStaff: Bool?
+    /// Set on the workspace's built-in bot, which is hidden from the sidebar instead of archived.
+    public var defaultBot: JSONValue?
+    /// Set once a team holds or has taken the bot. Such a bot is not listed under Archived bots.
+    public var movedTo: JSONValue?
     /// ask, auto, full, or custom. Missing on older harnesses; autoApprove
     /// remains the compatibility mirror for older companion builds.
     public var approvalMode: String?

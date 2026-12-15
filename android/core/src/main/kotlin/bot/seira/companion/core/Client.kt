@@ -946,6 +946,13 @@ class CompanionClient(
         return send<BotResponse>(request).bot
     }
 
+    /** Archive (hidden) or restore one bot. Its conversations are kept. Admin pairing only. */
+    suspend fun setArchived(botId: String, archived: Boolean): Bot {
+        val request = makeRequest("PATCH", "/api/bots/${segment(botId)}", body = buildJsonObject { put("hidden", archived) })
+            .newBuilder().header(PAIRED_DEVICE_HEADER, "1").build()
+        return send<BotResponse>(request).bot
+    }
+
     /**
      * Move one bot between no computer and its own server. Exactly one of two
      * bodies, never a server address or any other field.

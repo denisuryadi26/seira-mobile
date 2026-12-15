@@ -22,6 +22,8 @@ struct BotActionsSection: View {
     @State private var clearing: Task<Void, Never>?
     @State private var pause: PauseState?
     @State private var confirmingDeleteAll = false
+    @State private var confirmingArchive = false
+    @State private var archiveRuntime: RuntimeBinding?
 
     private var pausedHere: Bool { pause?.pausedHere(bot.id) == true }
     private var everyBotPaused: Bool { pause?.everyBotPaused == true }
@@ -30,11 +32,13 @@ struct BotActionsSection: View {
     var body: some View {
         if advancedMode {
             Section {
-                ForEach(BotActionRules.visible(for: bot, canAdminister: session.canAdminister, pause: pause), id: \.self) { action in
-                    if action == .deleteAll {
-                        deleteAllRow
-                    } else {
-                        row(action)
+                ForEach(BotActionRules.visible(for: bot, canAdminister: session.canAdminister, pause: pause).filter {
+                    $0 != .archive || session.canArchiveBots
+                }, id: \.self) { action in
+                    switch action {
+                    case .deleteAll: deleteAllRow
+                    case .archive: archiveRow
+                    default: row(action)
                     }
                 }
             } header: {
@@ -57,13 +61,13 @@ struct BotActionsSection: View {
     }
 
     private func row(_ action: BotAction) -> some View {
-        let held = action == .pause && heldElsewhere
+        let note = self.note(for: action)
         return Button { run(action) } label: {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title(for: action))
                     .foregroundStyle(action == .deleteAll ? Color.seiraBad : Color.seiraInk)
-                if held {
-                    Text(heldNote)
+                if let note {
+                    Text(note)
                         .font(.footnote)
                         .foregroundStyle(Color.seiraInk2)
                 }
@@ -71,7 +75,7 @@ struct BotActionsSection: View {
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
         }
-        .disabled(busy || held)
+        .disabled(busy || note != nil)
         .accessibilityIdentifier("bot-action-\(String(describing: action))")
     }
 
@@ -88,6 +92,38 @@ struct BotActionsSection: View {
             }
     }
 
+    private var archiveRow: some View {
+        row(.archive)
+            .confirmationDialog("Archive \(bot.name)?", isPresented: $confirmingArchive, titleVisibility: .visible) {
+                Button("Archive") {
+                    guard let expected = archiveRuntime else { return }
+                    archive(expected: expected)
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("\(bot.name) leaves the sidebar, but every conversation is kept. You can restore it any time from Archived bots.")
+            }
+    }
+
+    private func archive(expected: RuntimeBinding) {
+        guard !busy, UserDefaults.standard.bool(forKey: PrefKey.advancedMode) else { return }
+        busy = true
+        Task {
+            let result = await session.setArchived(botId: bot.id, archived: true, expected: expected)
+            busy = false
+            guard session.isCurrent(expected) else { return }
+            switch result {
+            case .saved:
+                Haptics.success()
+                say("\(bot.name) archived", failed: false)
+            case .forbidden:
+                say("Change this on the computer.", failed: true)
+            case .failed:
+                say("Could not save. Try again.", failed: true)
+            }
+        }
+    }
+
     private func deleteAllMessage(_ threads: [BotTask]) -> String {
         let pinnedCount = threads.filter { $0.pinned == true }.count
         var parts = [String(localized: "This permanently removes these conversations and their messages. Generated project files are kept.")]
@@ -96,6 +132,19 @@ struct BotActionsSection: View {
             parts.append(String(localized: "Every thread is selected, so a new empty conversation will be started."))
         }
         return parts.joined(separator: " ")
+    }
+
+    /// Why a row is off, or nil when it is on.
+    private func note(for action: BotAction) -> LocalizedStringKey? {
+        if action == .pause, heldElsewhere { return heldNote }
+        if action == .archive {
+            switch BotActionRules.archiveBlock(bot, bots: session.state.bots) {
+            case .chief: return "Choose another Chief of Staff first"
+            case .last: return "Keep at least one active bot"
+            case nil: return nil
+            }
+        }
+        return nil
     }
 
     private var heldNote: LocalizedStringKey {
@@ -112,6 +161,7 @@ struct BotActionsSection: View {
         case .markAllRead: return "Mark all conversations as read"
         case .move: return "Move to department"
         case .copyID: return "Copy conversation ID"
+        case .archive: return "Archive"
         case .deleteAll: return "Delete all threads…"
         }
     }
@@ -137,6 +187,9 @@ struct BotActionsSection: View {
             UIPasteboard.general.string = bot.threadId
             Haptics.selection()
             say("Copied", failed: false)
+        case .archive:
+            archiveRuntime = session.currentRuntimeBinding()
+            confirmingArchive = true
         case .deleteAll:
             confirmingDeleteAll = true
         }

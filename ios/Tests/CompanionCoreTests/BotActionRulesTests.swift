@@ -30,7 +30,7 @@ final class BotActionRulesTests: XCTestCase {
         let bot = bot(threadId: "t1", tasks: [task("t1"), task("t2")])
         XCTAssertEqual(
             BotActionRules.visible(for: bot, canAdminister: true, pause: PauseState()),
-            [.newThread, .pin, .markUnread, .markAllRead, .move, .pause, .pauseAll, .copyID, .deleteAll]
+            [.newThread, .pin, .markUnread, .markAllRead, .move, .pause, .pauseAll, .copyID, .archive, .deleteAll]
         )
     }
 
@@ -40,7 +40,7 @@ final class BotActionRulesTests: XCTestCase {
         XCTAssertFalse(BotActionRules.visible(for: bot(threadId: "t1"), canAdminister: true, pause: nil).contains(.pause))
         XCTAssertEqual(
             BotActionRules.visible(for: bot(threadId: "t1"), canAdminister: true, pause: known),
-            [.newThread, .pin, .markUnread, .markAllRead, .move, .pause, .pauseAll, .copyID]
+            [.newThread, .pin, .markUnread, .markAllRead, .move, .pause, .pauseAll, .copyID, .archive]
         )
     }
 
@@ -78,6 +78,26 @@ final class BotActionRulesTests: XCTestCase {
         outcome.add(answer)
         outcome.add(answer)
         XCTAssertEqual(outcome, BulkDeleteOutcome(deleted: 4, busy: 2, missing: 2))
+    }
+
+    func testArchiveIsForAnAdminNeverTheBuiltInBotAndKeepsAChiefAndTheLastActiveBot() {
+        let plain = bot(threadId: "t1")
+        XCTAssertFalse(BotActionRules.visible(for: plain, canAdminister: false).contains(.archive))
+        var builtIn = bot(threadId: "t0")
+        builtIn.defaultBot = .object([:])
+        XCTAssertFalse(BotActionRules.visible(for: builtIn, canAdminister: true).contains(.archive))
+        var chief = plain
+        chief.chiefOfStaff = true
+        var other = bot(threadId: "t2")
+        XCTAssertEqual(BotActionRules.archiveBlock(chief, bots: [chief, other]), .chief)
+        XCTAssertNil(BotActionRules.archiveBlock(plain, bots: [plain, other]))
+        other.hidden = true
+        XCTAssertEqual(BotActionRules.archiveBlock(plain, bots: [plain, other]), .last)
+        XCTAssertEqual(ArchivedBots.of([plain, other]).map(\.threadId), ["t2"])
+        var moved = bot(threadId: "t3")
+        moved.hidden = true
+        moved.movedTo = .object(["state": .string("moved")])
+        XCTAssertEqual(ArchivedBots.of([plain, other, moved]).map(\.threadId), ["t2"])
     }
 
     func testPinReadsFromTheBot() {
