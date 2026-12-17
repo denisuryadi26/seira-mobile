@@ -1,5 +1,6 @@
 package bot.seira.companion.core
 
+import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -8,10 +9,14 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.mockwebserver.MockResponse
@@ -72,6 +77,23 @@ class FailedTurnSessionTest {
         val session = session(bot)
         assertFalse(session.retryLast(Chat.BotChat(bot)))
         assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun cancellingRetryLastDoesNotReportActionError() = runTest {
+        val bot = bot()
+        val session = session(bot)
+        server.enqueue(json("{}").setBodyDelay(5, TimeUnit.SECONDS))
+
+        val job = launch { session.retryLast(Chat.BotChat(bot)) }
+        withContext(Dispatchers.Default) {
+            while (!session.state.value.pendingEdits.containsKey("task-a")) {
+                Thread.sleep(10)
+            }
+        }
+        job.cancelAndJoin()
+
+        assertNull(session.actionError)
     }
 
     @Test
