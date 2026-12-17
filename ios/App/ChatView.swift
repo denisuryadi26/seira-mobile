@@ -19,6 +19,98 @@ import ImageIO
 import UIKit
 import AVFoundation
 
+struct ThreadRoute: Hashable {
+    let page: ThreadListDestination
+    let drafts: ThreadDrafts
+}
+
+@MainActor
+final class ThreadDraftScope {
+    private weak var active: ThreadDrafts?
+
+    func drafts(for binding: RuntimeBinding) -> ThreadDrafts {
+        if let active, active.runtime == binding { return active }
+        let drafts = ThreadDrafts(runtime: binding)
+        active = drafts
+        return drafts
+    }
+}
+
+@MainActor
+final class ThreadDrafts: ObservableObject, Hashable {
+    struct Delivery {
+        var attachments: [PendingMessageAttachment] = []
+        var reply: ReplyTarget?
+        var preparing = false
+        var error: String?
+        fileprivate var pending: UUID?
+
+        var sending: Bool { pending != nil }
+    }
+
+    struct Submission {
+        fileprivate let id = UUID()
+        fileprivate let thread: String
+        fileprivate let revision: UInt64
+        fileprivate let attachmentIDs: Set<UUID>
+        fileprivate let replyID: String?
+    }
+
+    let runtime: RuntimeBinding
+
+    init(runtime: RuntimeBinding) {
+        self.runtime = runtime
+    }
+
+    @Published private var deliveries: [String: Delivery] = [:]
+    private var composers: [String: ComposerDraft] = [:]
+
+    subscript(thread: String) -> Delivery {
+        get { deliveries[thread] ?? Delivery() }
+        set { deliveries[thread] = newValue }
+    }
+
+    func composer(for thread: String) -> ComposerDraft {
+        if let existing = composers[thread] { return existing }
+        let composer = ComposerDraft()
+        composers[thread] = composer
+        return composer
+    }
+
+    func beginSend(in thread: String, quoting: Bool, current: RuntimeBinding) -> Submission? {
+        guard runtime.isCurrent(against: current) else { return nil }
+        var delivery = self[thread]
+        guard !delivery.sending, !delivery.preparing else { return nil }
+        let submission = Submission(
+            thread: thread, revision: composer(for: thread).revision,
+            attachmentIDs: Set(delivery.attachments.map(\.id)),
+            replyID: quoting ? delivery.reply?.id : nil
+        )
+        delivery.pending = submission.id
+        delivery.error = nil
+        self[thread] = delivery
+        return submission
+    }
+
+    func finish(_ submission: Submission, error: String?) {
+        let thread = submission.thread
+        var delivery = self[thread]
+        guard delivery.pending == submission.id else { return }
+        delivery.pending = nil
+        delivery.error = error
+        if error == nil {
+            let composer = composer(for: thread)
+            if composer.revision == submission.revision { composer.text = "" }
+            delivery.attachments.removeAll { submission.attachmentIDs.contains($0.id) }
+            if let replyID = submission.replyID, delivery.reply?.id == replyID { delivery.reply = nil }
+        }
+        self[thread] = delivery
+    }
+
+    nonisolated static func == (lhs: ThreadDrafts, rhs: ThreadDrafts) -> Bool { lhs === rhs }
+    nonisolated func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
+}
+
 struct ChatView: View {
     let chat: Chat
     @State private var selectedThreadId: String
@@ -27,9 +119,8 @@ struct ChatView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
-    /// The composer's text. Held, not observed: a keystroke redraws the
-    /// composer (`DraftReader`) and leaves this body and the transcript be.
-    @State private var composerDraft = ComposerDraft()
+    @ObservedObject private var drafts: ThreadDrafts
+    private var composerDraft: ComposerDraft { drafts.composer(for: threadId) }
     /// Where the transcript rows' taps go (see `TranscriptRouter`).
     @State private var router = TranscriptRouter()
     /// The last render's reading of the thread, reused while it is unchanged.
@@ -53,7 +144,10 @@ struct ChatView: View {
     @State private var finding = false
     @State private var findQuery = ""
     @State private var findIndex = 0
-    @State private var replyTarget: ReplyTarget?
+    private var replyTarget: ReplyTarget? {
+        get { drafts[threadId].reply }
+        nonmutating set { drafts[threadId].reply = newValue }
+    }
     @State private var showCommandHUD = false
     @State private var slashSkills: [BotSkill] = []
     @State private var shareFile: ShareFile?
@@ -75,17 +169,18 @@ struct ChatView: View {
     @State private var showingFileImporter = false
     @State private var showingCamera = false
     @State private var selectedPhotos: [PhotosPickerItem] = []
-    @State private var attachments: [PendingMessageAttachment] = []
-    private struct ComposerSnapshot {
-        var text = ""
-        var attachments: [PendingMessageAttachment] = []
-        var error: String?
+    private var attachments: [PendingMessageAttachment] {
+        get { drafts[threadId].attachments }
+        nonmutating set { drafts[threadId].attachments = newValue }
     }
-    @State private var threadDrafts: [String: ComposerSnapshot] = [:]
-    @State private var preparingAttachments = false
-    @State private var sendingMessage = false
+    private var preparingAttachments: Bool { drafts[threadId].preparing }
+    private var sendingMessage: Bool { drafts[threadId].sending }
+    private var attachmentError: String? {
+        get { drafts[threadId].error }
+        nonmutating set { drafts[threadId].error = newValue }
+    }
+    @State private var parked = true
     @State private var steering = false
-    @State private var attachmentError: String?
     @State private var openingFileName: String?
     @State private var fileOpenError: String?
     @State private var filePreview: FilePreviewItem?
@@ -118,8 +213,9 @@ struct ChatView: View {
     @AppStorage(PrefKey.activityDetail) private var activityDetail = ActivityDetail.phoneDefault.rawValue
     @AppStorage(PrefKey.quickReplies) private var quickReplies = ""
 
-    init(chat: Chat) {
+    init(chat: Chat, drafts: ThreadDrafts) {
         self.chat = chat
+        self.drafts = drafts
         _selectedThreadId = State(initialValue: chat.threadId)
     }
 
@@ -154,7 +250,7 @@ struct ChatView: View {
 
     /// Bot selection is local to this screen; another device's navigation
     /// must not move a draft, approval, or Stop action to a different thread.
-    private var threadId: String { current.threadId }
+    private var threadId: String { chat.isBot ? selectedThreadId : current.threadId }
 
     private var selectedThreadWasRemoved: Bool {
         guard case let .bot(bot) = chat else { return false }
@@ -348,8 +444,6 @@ struct ChatView: View {
         .navigationBarBackButtonHidden(true)
         // Hiding the bar above also disarms the system edge-swipe back
         // gesture, which is wired to the bar's navigation controller.
-        // Re-arm it so a rightward swipe from the left edge pops back to
-        // Home, the way the rest of iOS behaves.
         .background(SwipeBackBridge())
         .navigationDestination(isPresented: $showingComputer) {
             if case let .bot(bot) = current { ComputerView(bot: bot) }
@@ -365,7 +459,6 @@ struct ChatView: View {
             reloadIfPageDropped(loaded)
         }
         .onValueChange(of: current.unread) { unread in markReadIfNeeded(unread) }
-        .onValueChangePair(of: threadId) { previous, next in switchThread(from: previous, to: next) }
         .onValueChange(of: session.connection?.id) { _ in
             steering = false
             cancelThreadOpen()
@@ -378,11 +471,14 @@ struct ChatView: View {
             }
         }
         .onValueChange(of: threadId) { _ in
+            switchThread()
             steering = false
             typingAnnounced = false
         }
         .task(id: steering) { await expireSteering() }
+        .onAppear { parked = false }
         .onDisappear {
+            parked = true
             dictation.stop()
             resetFilePreview()
             cancelThreadOpen()
@@ -482,7 +578,7 @@ struct ChatView: View {
         )
         .onValueChange(of: selectedPhotos) { items in
             guard !items.isEmpty else { return }
-            Task { await importPhotos(items) }
+            Task { [threadId] in await importPhotos(items, into: threadId) }
         }
         .fileImporter(
             isPresented: $showingFileImporter,
@@ -494,7 +590,7 @@ struct ChatView: View {
             CameraPicker(
                 onPhoto: { data in
                     showingCamera = false
-                    Task { await importCameraPhoto(data) }
+                    Task { [threadId] in await importCameraPhoto(data, into: threadId) }
                 },
                 onCancel: { showingCamera = false }
             )
@@ -1097,15 +1193,9 @@ struct ChatView: View {
         if unread { Task { await session.markRead(readChat) } }
     }
 
-    /// The local task picker changed threads: park this one's draft, bring
-    /// back the next one's, and drop what belonged to the old thread.
-    private func switchThread(from previous: String, to next: String) {
+    private func switchThread() {
         dictation.stop()
-        threadDrafts[previous] = ComposerSnapshot(text: draft, attachments: attachments, error: attachmentError)
-        let restored = threadDrafts.removeValue(forKey: next) ?? ComposerSnapshot()
-        draft = restored.text
-        attachments = restored.attachments
-        attachmentError = restored.error
+        guard !parked else { return }
         selectedPhotos = []
         showCommandHUD = false
         showingPlus = false
@@ -1539,7 +1629,7 @@ struct ChatView: View {
             out.append(AddToChatAction(
                 id: "tasks", systemImage: "square.stack", title: "Threads",
                 subtitle: "Switch, rename or remove one"
-            ) { showingTasks = true })
+            ) { dismiss() })
             out.append(AddToChatAction(
                 id: "settings", systemImage: "gearshape", title: "Bot settings",
                 subtitle: "Model, profile, voice and notifications"
@@ -1550,7 +1640,7 @@ struct ChatView: View {
                 icon3D: "Icons3D/cloud-desktop"
             ) { showingComputer = true })
         }
-        if case let .room(room) = current, room.dm != true {
+        if case let .room(room) = current, current.supportsTasks {
             out.append(AddToChatAction(
                 id: "task", systemImage: "plus.square.on.square", title: "New thread",
                 subtitle: "Start a fresh conversation in \(room.name)",
@@ -1560,7 +1650,7 @@ struct ChatView: View {
             out.append(AddToChatAction(
                 id: "tasks", systemImage: "square.stack", title: "Threads",
                 subtitle: "Switch, rename or remove one"
-            ) { showingTasks = true })
+            ) { dismiss() })
         }
         out.append(AddToChatAction(
             id: "share", systemImage: "doc.plaintext", title: "Share transcript",
@@ -1665,23 +1755,27 @@ struct ChatView: View {
     private func steerQueued(pendingApproval: Bool) -> (() -> Void)? {
         guard current.busy, !pendingApproval, let first = heldSends.first else { return nil }
         return {
+            let runtime = drafts.runtime
+            guard session.isCurrent(runtime) else { return }
             steering = true
             dictation.stop()
             Haptics.impact(.medium)
             let target = current
             let thread = threadId
             Task {
+                guard session.isCurrent(runtime) else { return }
                 let result = await session.steerQueued(first, threadId: thread, in: target)
+                guard session.isCurrent(runtime) else { return }
                 switch QueuedSteering.outcome(of: result) {
                 case .done:
                     break
                 case .waiting:
-                    attachmentError = String(localized: "It can't join this turn yet. It stays in the queue.")
+                    drafts[thread].error = String(localized: "It can't join this turn yet. It stays in the queue.")
                 case .failed:
                     session.actionError = nil
-                    attachmentError = String(localized: "Couldn't steer this message. Try again.")
+                    drafts[thread].error = String(localized: "Couldn't steer this message. Try again.")
                 }
-                steering = false
+                if threadId == thread { steering = false }
             }
         }
     }
@@ -1706,11 +1800,11 @@ struct ChatView: View {
         let quoted = outgoing.clearsReply
         let text = outgoing.text
         guard !text.isEmpty || !outgoingAttachments.isEmpty,
-              !preparingAttachments,
-              !sendingMessage
+              let submission = drafts.beginSend(
+                in: chatAtSend.threadId, quoting: quoted, current: session.currentRuntimeBinding()
+              )
         else { return }
-        sendingMessage = true
-        attachmentError = nil
+        let runtime = drafts.runtime
         showCommandHUD = false
         showingPlus = false
         // Sending is the one time the transcript goes to its end even when
@@ -1718,6 +1812,11 @@ struct ChatView: View {
         readerDetached = false
         sendJumps &+= 1
         Task {
+            let offline = String(localized: "This computer is offline.")
+            guard session.isCurrent(runtime) else {
+                drafts.finish(submission, error: offline)
+                return
+            }
             let sent: Bool
             if let question, !text.isEmpty {
                 switch await session.answer(chat: chatAtSend, card: question.card, inWords: question.answer(text)) {
@@ -1726,11 +1825,14 @@ struct ChatView: View {
                 case .gone:
                     // The question closed before the line reached it: say
                     // it as an ordinary message rather than lose it.
+                    guard session.isCurrent(runtime) else {
+                        drafts.finish(submission, error: offline)
+                        return
+                    }
                     sent = await session.send(text: text, attachments: [], to: chatAtSend)
                 case let .failed(failure):
-                    // Keep the words in the field, with the reason under it.
-                    session.actionError = failure
-                    sent = false
+                    drafts.finish(submission, error: failure)
+                    return
                 }
             } else {
                 sent = await session.send(
@@ -1739,52 +1841,36 @@ struct ChatView: View {
                     to: chatAtSend
                 )
             }
-            sendingMessage = false
             guard sent else {
-                let failure = session.actionError ?? "Couldn't send this message. Try again."
-                if threadId == chatAtSend.threadId { attachmentError = failure }
-                else { threadDrafts[chatAtSend.threadId]?.error = failure }
-                session.actionError = nil
+                let current = session.isCurrent(runtime) && !Task.isCancelled
+                let failure = current ? session.actionError : nil
+                drafts.finish(submission, error: failure ?? "Couldn't send this message. Try again.")
+                if current { session.actionError = nil }
                 return
             }
-            if threadId != chatAtSend.threadId {
-                if threadDrafts[chatAtSend.threadId]?.text == draftAtSend { threadDrafts[chatAtSend.threadId]?.text = "" }
-                if threadDrafts[chatAtSend.threadId]?.attachments.map(\.id) == outgoingAttachments.map(\.id) {
-                    threadDrafts[chatAtSend.threadId]?.attachments = []
-                }
-                return
-            }
-            // HUD commands expand `/diff` into a longer prompt. Compare with
-            // what was actually in the field at tap time, not the expanded
-            // text, so the command clears without erasing a newer edit.
-            if draft == draftAtSend {
-                draft = ""
-            }
-            if quoted { replyTarget = nil }
-            if attachments.map(\.id) == outgoingAttachments.map(\.id) {
-                attachments = []
-            }
+            drafts.finish(submission, error: nil)
+            guard !parked, threadId == chatAtSend.threadId, session.isCurrent(runtime) else { return }
             SoundEffects.playSent()
             Haptics.impact(.medium)
         }
     }
 
-    private func importPhotos(_ items: [PhotosPickerItem]) async {
-        guard !preparingAttachments, !sendingMessage else { return }
-        let importingThread = threadId
-        let existingAttachments = attachments
+    private func importPhotos(_ items: [PhotosPickerItem], into importingThread: String) async {
+        let delivery = drafts[importingThread]
+        guard !delivery.preparing, !delivery.sending else { return }
+        let existingAttachments = delivery.attachments
         let available = AttachmentPolicy.maximumItems - existingAttachments.count
         guard items.count <= available else {
             selectedPhotos = []
-            attachmentError = "Send up to \(AttachmentPolicy.maximumItems) items at a time."
+            drafts[importingThread].error = "Send up to \(AttachmentPolicy.maximumItems) items at a time."
             return
         }
 
-        preparingAttachments = true
-        attachmentError = nil
+        drafts[importingThread].preparing = true
+        drafts[importingThread].error = nil
         defer {
-            preparingAttachments = false
-            selectedPhotos = []
+            drafts[importingThread].preparing = false
+            if threadId == importingThread { selectedPhotos = [] }
         }
 
         do {
@@ -1825,35 +1911,31 @@ struct ChatView: View {
                 try AttachmentPolicy.validate(existingAttachments + imported + [candidate])
                 imported.append(candidate)
             }
-            if threadId == importingThread { attachments.append(contentsOf: imported) }
-            else { threadDrafts[importingThread, default: ComposerSnapshot()].attachments.append(contentsOf: imported) }
+            drafts[importingThread].attachments.append(contentsOf: imported)
             Haptics.selection()
         } catch {
-            if threadId == importingThread { attachmentError = error.localizedDescription }
-            else { threadDrafts[importingThread]?.error = error.localizedDescription }
+            drafts[importingThread].error = error.localizedDescription
         }
     }
 
-    private func importCameraPhoto(_ jpeg: Data) async {
-        guard !preparingAttachments, !sendingMessage else { return }
-        let importingThread = threadId
-        let existingAttachments = attachments
+    private func importCameraPhoto(_ jpeg: Data, into importingThread: String) async {
+        let delivery = drafts[importingThread]
+        guard !delivery.preparing, !delivery.sending else { return }
+        let existingAttachments = delivery.attachments
         guard existingAttachments.count < AttachmentPolicy.maximumItems else {
-            attachmentError = "Send up to \(AttachmentPolicy.maximumItems) items at a time."
+            drafts[importingThread].error = "Send up to \(AttachmentPolicy.maximumItems) items at a time."
             return
         }
-        attachmentError = nil
+        drafts[importingThread].error = nil
         let candidate = PendingMessageAttachment(
             id: UUID(), data: jpeg, name: "Photo.jpg", mime: "image/jpeg", kind: .image
         )
         do {
             try AttachmentPolicy.validate(existingAttachments + [candidate])
-            if threadId == importingThread { attachments.append(candidate) }
-            else { threadDrafts[importingThread, default: ComposerSnapshot()].attachments.append(candidate) }
+            drafts[importingThread].attachments.append(candidate)
             Haptics.selection()
         } catch {
-            if threadId == importingThread { attachmentError = error.localizedDescription }
-            else { threadDrafts[importingThread]?.error = error.localizedDescription }
+            drafts[importingThread].error = error.localizedDescription
         }
     }
 
@@ -1863,22 +1945,22 @@ struct ChatView: View {
             return
         }
         guard !urls.isEmpty else { return }
-        Task { await importFiles(urls) }
+        Task { [threadId] in await importFiles(urls, into: threadId) }
     }
 
-    private func importFiles(_ urls: [URL]) async {
-        guard !preparingAttachments, !sendingMessage else { return }
-        let importingThread = threadId
-        let existingAttachments = attachments
+    private func importFiles(_ urls: [URL], into importingThread: String) async {
+        let delivery = drafts[importingThread]
+        guard !delivery.preparing, !delivery.sending else { return }
+        let existingAttachments = delivery.attachments
         let available = AttachmentPolicy.maximumItems - existingAttachments.count
         guard urls.count <= available else {
-            attachmentError = "Send up to \(AttachmentPolicy.maximumItems) items at a time."
+            drafts[importingThread].error = "Send up to \(AttachmentPolicy.maximumItems) items at a time."
             return
         }
 
-        preparingAttachments = true
-        attachmentError = nil
-        defer { preparingAttachments = false }
+        drafts[importingThread].preparing = true
+        drafts[importingThread].error = nil
+        defer { drafts[importingThread].preparing = false }
 
         do {
             var imported: [PendingMessageAttachment] = []
@@ -1891,12 +1973,10 @@ struct ChatView: View {
                 try AttachmentPolicy.validate(existingAttachments + imported + [candidate])
                 imported.append(candidate)
             }
-            if threadId == importingThread { attachments.append(contentsOf: imported) }
-            else { threadDrafts[importingThread, default: ComposerSnapshot()].attachments.append(contentsOf: imported) }
+            drafts[importingThread].attachments.append(contentsOf: imported)
             Haptics.selection()
         } catch {
-            if threadId == importingThread { attachmentError = error.localizedDescription }
-            else { threadDrafts[importingThread]?.error = error.localizedDescription }
+            drafts[importingThread].error = error.localizedDescription
         }
     }
 
@@ -2026,16 +2106,12 @@ struct ChatView: View {
         let targetThread = threadId
         let chat = current
         Task {
-            guard await session.cancelQueued(send, threadId: targetThread, in: chat) else { return }
-            if threadId == targetThread {
-                draft = send.editDraft(keeping: draft)
-                composerFocused = true
-            } else {
-                // The person switched tasks while the cancel was in flight.
-                var snapshot = threadDrafts[targetThread] ?? ComposerSnapshot()
-                snapshot.text = send.editDraft(keeping: snapshot.text)
-                threadDrafts[targetThread] = snapshot
-            }
+            guard session.isCurrent(drafts.runtime),
+                  await session.cancelQueued(send, threadId: targetThread, in: chat),
+                  session.isCurrent(drafts.runtime) else { return }
+            let composer = drafts.composer(for: targetThread)
+            composer.text = send.editDraft(keeping: composer.text)
+            if !parked && threadId == targetThread { composerFocused = true }
         }
     }
 
@@ -2070,7 +2146,12 @@ struct ChatView: View {
                     sends: heldSends, steer: steerQueued(pendingApproval: snapshot.hasPendingApproval),
                     steering: steering, edit: editQueued
                 ) { send in
-                    Task { await session.cancelQueued(send, threadId: threadId, in: current) }
+                    let thread = threadId
+                    let chat = current
+                    Task {
+                        guard session.isCurrent(drafts.runtime) else { return }
+                        await session.cancelQueued(send, threadId: thread, in: chat)
+                    }
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -2312,6 +2393,7 @@ struct ChatView: View {
         .feedback(.selection, trigger: showingPlus)
         .disabled(preparingAttachments || sendingMessage)
         .accessibilityLabel(showingPlus ? "Close" : "More")
+        .accessibilityIdentifier("composer-plus")
     }
 
     private var commandButton: some View {
@@ -2421,12 +2503,12 @@ struct ChatView: View {
     }
 }
 
-/// The composer's text, by reference. ChatView keeps it in `@State`, which
-/// holds an object without observing it, so ChatView's actions can read and
-/// set the draft while only `DraftReader` redraws when it changes.
 @MainActor
 final class ComposerDraft: ObservableObject {
-    @Published var text = ""
+    private(set) var revision: UInt64 = 0
+    @Published var text = "" {
+        didSet { if oldValue != text { revision &+= 1 } }
+    }
 }
 
 /// Draws `content` from the composer's draft, and is the only view that

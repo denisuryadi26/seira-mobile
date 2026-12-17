@@ -1804,8 +1804,7 @@ final class Session: ObservableObject {
             actionError = "This computer is offline."
             return false
         }
-        let connectionID = client.connection.id
-        let runtime = runtimeGeneration
+        let runtime = bindRuntime()
         actionError = nil
         do {
             try AttachmentPolicy.validate(attachments)
@@ -1820,9 +1819,11 @@ final class Session: ObservableObject {
                 do {
                     capable = try await client.imageCapableInstanceIDsIfVisible()
                 } catch APIError.status(code: 404, message: _) {
+                    guard isCurrent(runtime) else { return false }
                     actionError = "Update Seira on this computer before sending images."
                     return false
                 }
+                guard isCurrent(runtime) else { return false }
                 if let capable, !imageSupported(by: chat, capableInstances: capable) {
                     actionError = imageCompatibilityMessage(for: chat)
                     return false
@@ -1844,6 +1845,7 @@ final class Session: ObservableObject {
             var uploaded: [SharedAttachmentReference] = []
             uploaded.reserveCapacity(attachments.count)
             for attachment in attachments {
+                guard isCurrent(runtime) else { return false }
                 try Task.checkCancellation()
                 let mime = AttachmentPolicy.normalizedMIME(attachment.mime)
                 switch attachment.kind {
@@ -1879,11 +1881,12 @@ final class Session: ObservableObject {
                 urls: [],
                 attachments: uploaded
             )
+            guard isCurrent(runtime) else { return false }
             let receipt = try await client.send(text: message, to: destination, sendId: sendID)
             // The send succeeded on the computer it was addressed to, so the
             // draft clears either way. Its queue row belongs to that computer,
             // and must not be drawn on one selected mid-upload.
-            if runtimeGeneration == runtime, self.client?.connection.id == connectionID {
+            if isCurrent(runtime) {
                 rememberQueuedSend(from: receipt, text: trimmed.isEmpty ? message : trimmed)
                 if attachments.isEmpty, case let .bot(bot) = chat { onPersonSent?(trimmed, bot) }
                 attachmentSendIDs.removeValue(forKey: draftKey)
@@ -1893,12 +1896,12 @@ final class Session: ObservableObject {
         } catch is CancellationError {
             return false
         } catch let error as APIError where error.isUnauthorized {
-            guard runtimeGeneration == runtime else { return false }
+            guard isCurrent(runtime) else { return false }
             status = .unauthorized
             actionError = error.localizedDescription
             return false
         } catch {
-            guard runtimeGeneration == runtime else { return false }
+            guard isCurrent(runtime) else { return false }
             actionError = error.localizedDescription
             return false
         }
@@ -2753,6 +2756,32 @@ final class Session: ObservableObject {
 
     func consumeFocus(_ messageId: String) {
         if focusedMessageId == messageId { focusedMessageId = nil }
+    }
+
+    func selectOrCreateThread(_ id: String?, in owner: Chat) async -> Chat? {
+        switch owner {
+        case let .bot(bot):
+            guard let live = state.bot(bot.id) else { return nil }
+            if let id { return owner.localThread(id, in: state) }
+            guard let created = await createTask(for: live, title: nil),
+                  created.id == bot.id, created.threadId != live.threadId else { return nil }
+            return owner.selectingThread(created.threadId, in: state)
+        case let .room(room):
+            guard let live = state.rooms.first(where: { $0.id == room.id }),
+                  Chat.room(live).supportsTasks else { return nil }
+            if id == live.threadId { return .room(live) }
+            guard !Chat.room(live).canStop, !state.pendingApprovals.contains(where: { $0.threadId == live.threadId })
+            else { return nil }
+            if let id {
+                guard let task = live.tasks?.first(where: { $0.threadId == id }),
+                      await switchTask(task, for: live) else { return nil }
+                return owner.selectingThread(id, in: state)
+            }
+            guard await createTask(for: live, title: nil),
+                  let created = state.rooms.first(where: { $0.id == room.id }),
+                  created.threadId != live.threadId else { return nil }
+            return .room(created)
+        }
     }
 
     @discardableResult
@@ -3622,44 +3651,18 @@ final class Session: ObservableObject {
         pendingNotification = nil
         let binding = bindRuntime()
         do {
-            var bot = state.bot(target.botId)
-            if bot == nil {
+            if target.listedOwner(in: state) == nil {
                 try await hydrate(using: client)
                 guard isCurrent(binding) else { return }
-                bot = state.bot(target.botId)
             }
-            // A room's approval/question notification carries the asker bot
-            // with the ROOM's thread id — open the room rather than asking
-            // the bot to switch to a thread it does not own (a 404).
-            if var room = state.rooms.first(where: {
-                $0.threadId == target.threadId || ($0.tasks ?? []).contains(where: { $0.threadId == target.threadId })
-            }) {
-                if room.threadId != target.threadId {
-                    do {
-                        room = try await client.switchTask(groupId: room.id, threadId: target.threadId)
-                        guard commit(.room(room), for: binding) else { return }
-                    } catch {
-                        // A stale notification should still open the channel's
-                        // current task instead of leaving the person nowhere.
-                    }
-                }
-                guard isCurrent(binding) else { return }
-                notificationChat = .room(room)
-                return
-            }
-            guard var selected = bot else { throw APIError.status(code: 404, message: "That agent no longer exists.") }
-            if target.requiresTaskSwitch(activeThreadId: selected.threadId) {
-                do {
-                    selected = try await client.switchTask(botId: selected.id, threadId: target.threadId)
-                    guard commit(.bot(selected), for: binding) else { return }
-                } catch {
-                    // The thread may be gone (task deleted, stale payload).
-                    // Landing in the bot's current chat still beats an error
-                    // banner and no navigation at all.
-                }
+            guard let owner = target.listedOwner(in: state) else { return }
+            if case let .room(room) = owner, room.threadId != target.threadId {
+                let updated = try await client.switchTask(groupId: room.id, threadId: target.threadId)
+                guard updated.id == room.id, updated.threadId == target.threadId,
+                      commit(.room(updated), for: binding) else { return }
             }
             guard isCurrent(binding) else { return }
-            notificationChat = .bot(selected)
+            notificationChat = owner.selectingThread(target.threadId, in: state)
         } catch is CancellationError {
             // A refresh from the previous computer must not alert on the
             // newly selected connection after its generation guard rejects it.
