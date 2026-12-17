@@ -433,6 +433,100 @@ class SessionRuntimeIsolationTest {
     }
 
     @Test
+    fun startFreshSendsOnlyTheConfirmedLeafOfTheCurrentBranch() = runTest {
+        val gate = Gate(status = 200, body = """{"threadId":"thread-1","ok":true}""")
+        gate.release()
+        val messages = listOf(Message("leaf", Message.Role.BOT, Message.Kind.TEXT, 1.0))
+        val bot = scout.copy(messages = messages, activeLeafId = "leaf")
+        val session = session(gate, Fleet(listOf(bot), emptyList()), live = true)
+        session.connect()
+        runCurrent()
+        val binding = requireNotNull(session.accessBinding())
+        val target = ContextTarget.from(bot.id, bot.threadId, false, messages)
+
+        for (leafId in listOf(null, "", " ", "other")) {
+            assertEquals(false, session.performContextAction(binding, target, ContextAction.START_FRESH, leafId))
+        }
+        assertEquals(0, gate.requests.get())
+        assertTrue(session.performContextAction(binding, target, ContextAction.START_FRESH, leafId = "leaf"))
+        assertEquals(1, gate.requests.get())
+        val sent = CompanionJson.parseToJsonElement(gate.bodies.single()).jsonObject
+        assertEquals(bot.threadId, sent.getValue("threadId").jsonPrimitive.content)
+        assertEquals("leaf", sent.getValue("leafId").jsonPrimitive.content)
+    }
+
+    @Test
+    fun contextNeedsTheActiveBranchToBeLoaded() = runTest {
+        val gate = Gate(status = 409, body = "{}")
+        gate.release()
+        val messages = listOf(Message("old", Message.Role.BOT, Message.Kind.TEXT, 1.0))
+        val bot = scout.copy(messages = messages, activeLeafId = "missing")
+        val session = session(gate, Fleet(listOf(bot), emptyList()), live = true)
+        session.connect()
+        runCurrent()
+        assertEquals(Session.Status.Live, session.status.value)
+        val binding = requireNotNull(session.accessBinding())
+        val target = ContextTarget.from(bot.id, bot.threadId, false, messages)
+        assertTrue(target.confirmsLeaf("old"))
+        assertNull(session.contextReport(binding, target))
+        assertEquals(false, session.performContextAction(binding, target, ContextAction.START_FRESH, leafId = "old"))
+        assertEquals(0, gate.requests.get())
+    }
+
+    @Test
+    fun contextCannotResetAConversationDuringAnEdit() = runTest {
+        val gate = Gate(status = 409, body = "{}")
+        val message = Message("original", Message.Role.USER, Message.Kind.TEXT, 1.0, text = "before")
+        val bot = scout.copy(messages = listOf(message))
+        val session = session(gate, Fleet(listOf(bot), emptyList()), live = true)
+        session.connect()
+        runCurrent()
+        val binding = requireNotNull(session.accessBinding())
+        val edit = async { session.edit(message, bot, "after") }
+        gate.awaitParked()
+        try {
+            val visible = session.state.value.visibleTranscript(bot.threadId)
+            val target = ContextTarget.from(bot.id, bot.threadId, false, visible)
+            val pendingLeaf = session.state.value.pendingEdits.getValue(bot.threadId).placeholderId
+            assertTrue(target.confirmsLeaf(pendingLeaf))
+            assertEquals(false, session.performContextAction(binding, target, ContextAction.START_FRESH, leafId = pendingLeaf))
+            assertEquals(1, gate.requests.get())
+        } finally {
+            gate.release()
+        }
+        edit.await()
+    }
+
+    @Test
+    fun contextDiscardsAnOldAnswerAndNeverSendsAStaleConfirmation() = runTest {
+        val gate = Gate(status = 200, body = """{"threadId":"thread-1","leafId":"leaf","breakdown":null}""")
+        val messages = listOf(Message("leaf", Message.Role.BOT, Message.Kind.TEXT, 1.0))
+        val bot = scout.copy(messages = messages)
+        val session = session(gate, Fleet(listOf(bot), emptyList()), live = true)
+        session.connect()
+        runCurrent()
+        assertEquals(Session.Status.Live, session.status.value)
+        val binding = requireNotNull(session.accessBinding())
+        val target = ContextTarget.from(bot.id, bot.threadId, false, messages)
+        val otherBranch = ContextTarget.from(bot.id, bot.threadId, false, listOf(messages.first().copy(id = "other")))
+        assertTrue(otherBranch.confirmsLeaf("other"))
+        assertEquals(false, session.performContextAction(binding, otherBranch, ContextAction.START_FRESH, leafId = "other"))
+        assertEquals(0, gate.requests.get())
+        val reply = async { session.contextReport(binding, target) }
+        gate.awaitParked()
+        session.switchComputer(pro.id)
+        runCurrent()
+        assertEquals(Session.Status.Live, session.status.value)
+        assertEquals(pro.promoting(pro.orderedEndpoints.first()), session.connection.value)
+        gate.release()
+        assertNull(reply.await())
+        assertTrue(target.confirmsLeaf("leaf"))
+        assertEquals(false, session.performContextAction(binding, target, ContextAction.START_FRESH, leafId = "leaf"))
+        assertEquals(1, gate.requests.get())
+        assertNull(session.actionError)
+    }
+
+    @Test
     fun departmentDeleteSendsNoRequestFromDesktopOrNonAdminServerPairings() = runTest {
         for (connection in listOf(air, adminServer.copy(serverScopes = listOf("read")))) {
             val gate = Gate(status = 200, body = """{"sections":[]}""")
@@ -633,6 +727,7 @@ class SessionRuntimeIsolationTest {
     private suspend fun TestScope.session(
         gate: Gate,
         fleet: Fleet = Fleet(emptyList(), emptyList()),
+        live: Boolean = false,
         active: Connection = air,
         other: Connection = pro,
     ): Session {
@@ -643,8 +738,16 @@ class SessionRuntimeIsolationTest {
             onboardingStore = InMemoryOnboardingStore(),
             deviceNameProvider = { "Pixel" },
             clientFactory = { connection, token -> CompanionClient(connection, token, gate.http) },
-            eventsFn = { _, _, _ -> flow { awaitCancellation() } },
+            eventsFn = { _, _, _ ->
+                flow {
+                    if (live) emit(StreamFrame(Frame.Hello(cursor = "s:1", resumed = false), seq = 1))
+                    awaitCancellation()
+                }
+            },
             hydrateFn = { _, _ -> fleet },
+            instancesFn = { emptyList() },
+            metadataFn = { throw APIError.Status(404) },
+            liveCallFn = { null },
         )
         session.awaitRestored()
         return session
