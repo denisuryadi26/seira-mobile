@@ -9,14 +9,14 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.mockwebserver.MockResponse
@@ -86,10 +86,8 @@ class FailedTurnSessionTest {
         server.enqueue(json("{}").setBodyDelay(5, TimeUnit.SECONDS))
 
         val job = launch { session.retryLast(Chat.BotChat(bot)) }
-        withContext(Dispatchers.Default) {
-            while (!session.state.value.pendingEdits.containsKey("task-a")) {
-                Thread.sleep(10)
-            }
+        withTimeout(5_000) {
+            session.state.first { it.pendingEdits.containsKey("task-a") }
         }
         job.cancelAndJoin()
 
