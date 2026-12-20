@@ -967,6 +967,7 @@ private fun LoadedChat(
         val text = (explicitText ?: draft).trim()
         // Only the typed line carries a reply; a chip or a command is its own ask.
         val replied = replyTarget?.takeIf { explicitText == null }
+        val replyToId = replied?.messageId?.takeIf { !text.startsWith("/") }
         fun withReply(line: String) = ReplyQuote.outgoing(replied?.text, line)
         // With attachments waiting, the message is the attachments plus
         // whatever was typed; the draft is cleared only once they are sent.
@@ -979,7 +980,7 @@ private fun LoadedChat(
             showingPlus = false
             scope.launch {
                 val sent = try {
-                    session.send(withReply(text), outgoing, chat)
+                    session.send(withReply(text), outgoing, chat, replyToId = replyToId)
                 } finally {
                     sendingMessage = false
                 }
@@ -1054,7 +1055,7 @@ private fun LoadedChat(
         // clearer answer than a dead button.
         if (replied != null) replyTarget = null
         recordPrompt(text)
-        scope.launch { session.send(withReply(text), chat) }
+        scope.launch { session.send(withReply(text), chat, replyToId = replyToId) }
     }
 
     fun insertCommand(command: SlashCommand) {

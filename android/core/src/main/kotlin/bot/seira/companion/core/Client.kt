@@ -1187,14 +1187,32 @@ class CompanionClient(
         return send<CreatedRoom>(makeRequest("POST", "/api/groups", body = body)).group
     }
 
-    suspend fun sendToBot(botId: String, text: String, threadId: String? = null): SendReceipt =
+    suspend fun sendToBot(
+        botId: String,
+        text: String,
+        threadId: String? = null,
+        replyToId: String? = null,
+    ): SendReceipt =
         sendForReceipt(
-            makeRequest("POST", "/api/bots/${segment(botId)}/messages", body = jsonBody("text" to text, "threadId" to threadId)),
+            makeRequest(
+                "POST",
+                "/api/bots/${segment(botId)}/messages",
+                body = jsonBody("text" to text, "threadId" to threadId, "replyToId" to replyToId),
+            ),
         )
 
-    suspend fun sendToRoom(groupId: String, text: String, threadId: String? = null): SendReceipt =
+    suspend fun sendToRoom(
+        groupId: String,
+        text: String,
+        threadId: String? = null,
+        replyToId: String? = null,
+    ): SendReceipt =
         sendForReceipt(
-            makeRequest("POST", "/api/groups/${segment(groupId)}/messages", body = jsonBody("text" to text, "threadId" to threadId)),
+            makeRequest(
+                "POST",
+                "/api/groups/${segment(groupId)}/messages",
+                body = jsonBody("text" to text, "threadId" to threadId, "replyToId" to replyToId),
+            ),
         )
 
     /**
@@ -1232,7 +1250,12 @@ class CompanionClient(
     }
 
     /** Retry-safe send: [threadId] is fixed at destination selection, never inferred on retry. */
-    suspend fun send(text: String, to: MessageDestination, sendId: String): SendReceipt {
+    suspend fun send(
+        text: String,
+        to: MessageDestination,
+        sendId: String,
+        replyToId: String? = null,
+    ): SendReceipt {
         val route = when (to) {
             is MessageDestination.Bot -> "/api/bots/${safeRouteId(to.id)}/messages"
             is MessageDestination.Room -> "/api/groups/${safeRouteId(to.id)}/messages"
@@ -1245,6 +1268,7 @@ class CompanionClient(
                 put("text", text)
                 put("threadId", to.threadId)
                 put("sendId", sendId)
+                replyToId?.let { put("replyToId", it) }
             },
         ))
     }
