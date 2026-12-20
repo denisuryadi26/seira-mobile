@@ -24,6 +24,7 @@ import bot.seira.companion.core.Message
 import bot.seira.companion.core.StreamFrame
 import bot.seira.companion.core.Frame
 import bot.seira.companion.core.ToolActivity
+import bot.seira.companion.TestWaits
 import bot.seira.companion.waitFor
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -161,13 +162,13 @@ class FailedTurnActionRowTest {
         val releaseEdit = CountDownLatch(1)
         onEdit = {
             editSeen.countDown()
-            releaseEdit.await(5, TimeUnit.SECONDS)
+            releaseEdit.await(TestWaits.ASYNC_MS, TimeUnit.MILLISECONDS)
             json("{}")
         }
         show(overloaded)
         try {
             compose.onNodeWithText("Try again").performClick()
-            assertTrue(editSeen.await(5, TimeUnit.SECONDS))
+            assertTrue(editSeen.await(TestWaits.ASYNC_MS, TimeUnit.MILLISECONDS))
             compose.waitFor {
                 compose.onAllNodes(androidx.compose.ui.test.hasText("Try again")).fetchSemanticsNodes().isEmpty()
             }

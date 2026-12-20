@@ -100,7 +100,7 @@ class FailedTurnSessionTest {
                 request.path?.startsWith("/api/threads/task-a/messages") == true -> json(messagesPayload)
                 request.method == "POST" && request.path == "/api/bots/b1/messages/u2/edit" -> {
                     editStarted.complete(Unit)
-                    releaseEdit.await(5, TimeUnit.SECONDS)
+                    releaseEdit.await(TestWaits.ASYNC_MS, TimeUnit.MILLISECONDS)
                     json("{}")
                 }
                 else -> MockResponse().setResponseCode(404)
@@ -111,7 +111,7 @@ class FailedTurnSessionTest {
             session.loadThread("task-a")
 
             val job = launch { session.retryLast(Chat.BotChat(bot)) }
-            withTimeout(5_000) {
+            withTimeout(TestWaits.ASYNC_MS) {
                 editStarted.await()
                 session.state.first { it.pendingEdits.containsKey("task-a") }
             }
