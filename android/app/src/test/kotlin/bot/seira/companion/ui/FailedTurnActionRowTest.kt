@@ -165,16 +165,19 @@ class FailedTurnActionRowTest {
             json("{}")
         }
         show(overloaded)
+        try {
+            compose.onNodeWithText("Try again").performClick()
+            assertTrue(editSeen.await(5, TimeUnit.SECONDS))
+            compose.waitFor {
+                compose.onAllNodes(androidx.compose.ui.test.hasText("Try again")).fetchSemanticsNodes().isEmpty()
+            }
 
-        compose.onNodeWithText("Try again").performClick()
-        assertTrue(editSeen.await(5, TimeUnit.SECONDS))
-        compose.waitFor {
-            compose.onAllNodes(androidx.compose.ui.test.hasText("Try again")).fetchSemanticsNodes().isEmpty()
+            releaseEdit.countDown()
+            compose.waitFor { scene.session.state.value.pendingEdits.isEmpty() }
+            assertNull(scene.session.actionError)
+        } finally {
+            releaseEdit.countDown()
         }
-
-        releaseEdit.countDown()
-        compose.waitFor { scene.session.state.value.pendingEdits.isEmpty() }
-        assertNull(scene.session.actionError)
     }
 
     private fun json(body: String, code: Int = 200): MockResponse = MockResponse()
