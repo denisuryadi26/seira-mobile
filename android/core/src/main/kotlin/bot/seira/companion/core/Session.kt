@@ -1333,7 +1333,13 @@ class Session(
 
     /** Called when the app leaves the screen — deliberate disconnect so the cursor is known. */
     fun disconnect() {
-        synchronized(runtimeLock) { _archiveAccess.value = null }
+        synchronized(runtimeLock) {
+            streamGeneration += 1
+            _archiveAccess.value = null
+            if (_status.value is Status.Live) {
+                _status.value = Status.Offline("Lost the connection.")
+            }
+        }
         stopCredentialSends { true }
         _credentialResetGeneration.update { it + 1 }
         streamJob?.cancel()
