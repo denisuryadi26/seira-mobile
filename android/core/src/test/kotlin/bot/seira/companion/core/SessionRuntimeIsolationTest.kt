@@ -811,13 +811,13 @@ class SessionRuntimeIsolationTest {
         val bodies = CopyOnWriteArrayList<String>()
 
         val http: OkHttpClient = OkHttpClient.Builder().addInterceptor { chain ->
-            if (chain.request().url.encodedPath == "/.well-known/seira/environment") {
+            if (chain.request().url.encodedPath in DesktopWireIds.ENVIRONMENT_PATHS) {
                 return@addInterceptor Response.Builder()
                     .request(chain.request())
                     .protocol(Protocol.HTTP_1_1)
                     .code(200)
                     .message("OK")
-                    .body("""{"environmentId":"server"}""".toResponseBody("application/json".toMediaType()))
+                    .body("""{"environmentId":"server","label":"Server"}""".toResponseBody("application/json".toMediaType()))
                     .build()
             }
             requests.incrementAndGet()
