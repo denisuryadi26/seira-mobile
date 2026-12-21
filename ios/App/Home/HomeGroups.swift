@@ -315,7 +315,7 @@ struct RenameDepartmentSheet: View {
                     TextField("Department name", text: $name)
                         .disabled(saving)
                         .accessibilityIdentifier("department-rename-input")
-                        .onChange(of: name) { _, value in
+                        .onChange(of: name) { value in
                             if value.count > 60 { name = String(value.prefix(60)) }
                         }
                 }
