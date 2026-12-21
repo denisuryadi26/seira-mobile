@@ -665,6 +665,28 @@ class ClientTest {
         assertEquals("/api/groups/g1/read", server.takeRequest().path)
     }
 
+    @Test
+    fun sendIncludesReplyToIdOnlyWhenProvided() = runBlocking {
+        repeat(4) { server.enqueue(json("{}")) }
+        val sendId = "share_1234567890123456"
+
+        client.sendToRoom("g1", "reply", "t1", replyToId = "m-member")
+        client.sendToRoom("g1", "plain", "t1")
+        client.sendToBot("b1", "reply", "t1", replyToId = "m-1")
+        client.send("reply", MessageDestination.Room("g1", "t1"), sendId, replyToId = "m-member")
+
+        val roomReply = stringBody(server.takeRequest().body.readUtf8())
+        val roomPlain = stringBody(server.takeRequest().body.readUtf8())
+        val botReply = stringBody(server.takeRequest().body.readUtf8())
+        val retryReply = stringBody(server.takeRequest().body.readUtf8())
+
+        assertEquals("m-member", roomReply["replyToId"])
+        assertEquals(null, roomPlain["replyToId"])
+        assertEquals("m-1", botReply["replyToId"])
+        assertEquals("m-member", retryReply["replyToId"])
+        assertEquals(sendId, retryReply["sendId"])
+    }
+
     private fun json(body: String, code: Int = 200) = MockResponse()
         .setResponseCode(code)
         .setHeader("Content-Type", "application/json")

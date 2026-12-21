@@ -1829,11 +1829,11 @@ class Session(
 
     // MARK: - Actions
 
-    suspend fun send(text: String, to: Chat) {
+    suspend fun send(text: String, to: Chat, replyToId: String? = null) {
         perform {
             val receipt = when (to) {
-                is Chat.BotChat -> it.sendToBot(to.bot.id, text, to.threadId)
-                is Chat.RoomChat -> it.sendToRoom(to.room.id, text, to.threadId)
+                is Chat.BotChat -> it.sendToBot(to.bot.id, text, to.threadId, replyToId)
+                is Chat.RoomChat -> it.sendToRoom(to.room.id, text, to.threadId, replyToId)
             }
             record(receipt, text, to.threadId)
         }
@@ -1935,6 +1935,7 @@ class Session(
         val destination: MessageDestination,
         val text: String,
         val attachmentIds: List<String>,
+        val replyToId: String? = null,
     )
 
     private val attachmentSendIds = LinkedHashMap<AttachmentDraftKey, String>()
@@ -1946,8 +1947,13 @@ class Session(
      * delay can move the message elsewhere. Callers only clear their draft when
      * this returns true.
      */
-    suspend fun send(text: String, attachments: List<PendingMessageAttachment>, to: Chat): Boolean =
-        sendForReceipt(text, attachments, to) != null
+    suspend fun send(
+        text: String,
+        attachments: List<PendingMessageAttachment>,
+        to: Chat,
+        replyToId: String? = null,
+    ): Boolean =
+        sendForReceipt(text, attachments, to, replyToId = replyToId) != null
 
     /**
      * [send], with what the computer did with the message. Null when it did not arrive. With [expected], nothing leaves the
@@ -1958,6 +1964,7 @@ class Session(
         attachments: List<PendingMessageAttachment>,
         to: Chat,
         expected: RuntimeBinding? = null,
+        replyToId: String? = null,
     ): SendReceipt? {
         val (activeClient, binding) = bound() ?: run {
             _actionError.value = "This computer is offline."
@@ -1989,7 +1996,7 @@ class Session(
                 is Chat.BotChat -> MessageDestination.Bot(to.bot.id, to.bot.threadId)
                 is Chat.RoomChat -> MessageDestination.Room(to.room.id, to.room.threadId)
             }
-            val key = AttachmentDraftKey(destination, text, attachments.map { it.id })
+            val key = AttachmentDraftKey(destination, text, attachments.map { it.id }, replyToId)
             if (attachmentSendIds.size >= 20 && key !in attachmentSendIds) attachmentSendIds.clear()
             val sendId = attachmentSendIds.getOrPut(key) { UUID.randomUUID().toString() }
 
@@ -2014,7 +2021,7 @@ class Session(
                 urls = emptyList(),
                 attachments = uploaded,
             )
-            val receipt = activeClient.send(message, destination, sendId)
+            val receipt = activeClient.send(message, destination, sendId, replyToId)
             // The row shows what was typed, not what was sent: `message`
             // carries the <attached-file …> tags the harness reads, and a
             // held message is a person's own words waiting, not transport.
