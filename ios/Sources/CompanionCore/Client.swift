@@ -1786,6 +1786,20 @@ public struct CompanionClient: Sendable {
         return try await send(request, as: SectionListResponse.self).sections
     }
 
+    /// Rename one department on the paired server. The old name travels in the
+    /// query, and the paired-device header keeps the computer's access and
+    /// folder-rule checks on. Returns the updated department names.
+    public func renameSection(name: String, to newName: String) async throws -> [String] {
+        var request = try makeRequest(
+            "PATCH",
+            "/api/sidebar-sections",
+            query: [URLQueryItem(name: "section", value: name)],
+            body: ["name": newName.trimmingCharacters(in: .whitespacesAndNewlines)]
+        )
+        request.setValue("1", forHTTPHeaderField: "x-seira-companion")
+        return try await send(request, as: SectionListResponse.self).sections
+    }
+
     @discardableResult
     public func send(text: String, toBot botId: String, threadId: String? = nil) async throws -> SendReceipt {
         var body = ["text": text]

@@ -2517,6 +2517,27 @@ final class Session: ObservableObject {
     /// Create a sidebar section by assigning its complete starting set in one
     /// request. The server commits the batch before returning, then these
     /// folds make the roster move immediately instead of waiting for SSE.
+    enum RenameSectionResult: Equatable {
+        case renamed
+        case refused(String)
+        case ignored
+    }
+
+    func renameSection(name: String, to newName: String) async -> RenameSectionResult {
+        guard let client, canAdminister, pairedWithServer else { return .ignored }
+        let binding = bindRuntime()
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            let sections = try await client.renameSection(name: name, to: trimmed)
+            guard isCurrent(binding) else { return .ignored }
+            state.setDeclaredSections(sections)
+            return .renamed
+        } catch {
+            guard isCurrent(binding) else { return .ignored }
+            return .refused(error.localizedDescription)
+        }
+    }
+
     @discardableResult
     func assignSection(name: String, botIds: [String], reportsError: Bool = true) async -> [Bot]? {
         guard let client else { return nil }
