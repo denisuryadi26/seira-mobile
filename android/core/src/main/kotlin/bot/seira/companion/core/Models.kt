@@ -677,6 +677,10 @@ data class Bot(
     val soul: String? = null,
     /** The wire name of the reply style, when the computer sends it; see [ReplyStyle.wire]. */
     val replyStyle: String? = null,
+    /** The backup models in order. Raw, so an unknown shape cannot fail the bot; read it through [BotModelSettings]. */
+    val fallback: JsonElement? = null,
+    /** true or false overrides the workspace, absent follows it. Raw like [fallback]. */
+    val cacheKeepWarm: JsonElement? = null,
 )
 
 val Bot.isDefaultBot: Boolean
@@ -1203,6 +1207,8 @@ data class ConfigStatus(
     /** Feature switches. Absent on an older computer. */
     val features: ConfigFeatures? = null,
     val reader: String? = null,
+    /** The workspace's prompt-cache setting. Raw, so an unknown shape cannot fail the config; read it through [BotModelSettings]. */
+    val cacheKeepWarm: JsonElement? = null,
 ) {
     /**
      * "This engine can speak", not "a key is on file" — under the built-in
