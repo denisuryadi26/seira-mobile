@@ -13,11 +13,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -61,6 +65,7 @@ internal const val BRIEFING_LATER_TAG = "briefing-later"
 internal const val BRIEFING_PRIMARY_TAG = "briefing-primary"
 internal const val BRIEFING_DONE_TAG = "briefing-done"
 internal const val BRIEFING_OPEN_BRIEF_TAG = "briefing-open-brief"
+internal const val BRIEFING_UNDO_TAG = "briefing-undo"
 
 private class PendingUndo(val cardId: String, val messageRes: Int, val binding: BriefBinding)
 
@@ -98,11 +103,9 @@ internal fun BriefingScreen(onBack: () -> Unit, onOpenChat: (BriefingThread) -> 
     LaunchedEffect(undo) {
         val pending = undo ?: return@LaunchedEffect
         val message = if (pending.messageRes == R.string.briefing_skipped) skippedText else laterText
-        val result = withTimeoutOrNull(BriefingRules.UNDO_WINDOW_MS) {
-            snackbar.showSnackbar(message, actionLabel = undoLabel, duration = SnackbarDuration.Indefinite)
-        }
+        val wanted = snackbar.offerUndo(message, undoLabel)
         val deckObserver = observer
-        if (result == SnackbarResult.ActionPerformed && deckObserver != null && deckObserver.serves(pending.binding)) {
+        if (wanted && deckObserver != null && deckObserver.serves(pending.binding)) {
             busy = true
             deckObserver.perform(pending.binding, pending.cardId, BriefingAction.UNDO)
             if (deckObserver.serves(pending.binding)) {
@@ -166,11 +169,30 @@ internal fun BriefingScreen(onBack: () -> Unit, onOpenChat: (BriefingThread) -> 
             onLater = { card, bound -> decide(card, bound, BriefingAction.LATER) },
             onPrimary = ::primary,
             onOpenBrief = ::openChat,
+            undoBar = { BriefingUndoBar(snackbar) },
         )
-        SnackbarHost(
-            hostState = snackbar,
-            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp),
-        )
+    }
+}
+
+/** True when the person took the undo. The server refuses one after [BriefingRules.UNDO_WINDOW_MS]. */
+internal suspend fun SnackbarHostState.offerUndo(message: String, undoLabel: String): Boolean =
+    withTimeoutOrNull(BriefingRules.UNDO_WINDOW_MS) {
+        showSnackbar(message, actionLabel = undoLabel, duration = SnackbarDuration.Long)
+    } == SnackbarResult.ActionPerformed
+
+/** The undo offer, which a swipe to either side takes away. */
+@Composable
+internal fun BriefingUndoBar(hostState: SnackbarHostState) {
+    SnackbarHost(hostState = hostState) { data ->
+        key(data) {
+            val swipe = rememberSwipeToDismissBoxState()
+            LaunchedEffect(swipe.currentValue) {
+                if (swipe.currentValue != SwipeToDismissBoxValue.Settled) data.dismiss()
+            }
+            SwipeToDismissBox(state = swipe, backgroundContent = {}, modifier = Modifier.testTag(BRIEFING_UNDO_TAG)) {
+                Snackbar(data)
+            }
+        }
     }
 }
 
@@ -192,6 +214,7 @@ internal fun BriefingDeckContent(
     onLater: (BriefingCard, BriefBinding) -> Unit,
     onPrimary: (BriefingCard, BriefBinding) -> Unit,
     onOpenBrief: (BriefingThread, BriefBinding) -> Unit,
+    undoBar: @Composable () -> Unit = {},
 ) {
     val colors = Seira.colors
     val haptics = rememberHaptics()
@@ -258,6 +281,8 @@ internal fun BriefingDeckContent(
                 }
             }
         }
+        val hasButtons = card != null && bound != null
+        Box(if (hasButtons) Modifier else Modifier.navigationBarsPadding()) { undoBar() }
         if (card != null && bound != null) {
             Column(
                 modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp),
