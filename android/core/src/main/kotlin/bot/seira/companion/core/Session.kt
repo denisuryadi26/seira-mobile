@@ -2437,6 +2437,34 @@ class Session(
         }
     }
 
+    sealed interface RenameSectionResult {
+        data object Renamed : RenameSectionResult
+        data class Refused(val message: String?) : RenameSectionResult
+        data object Ignored : RenameSectionResult
+    }
+
+    suspend fun renameSection(name: String, newName: String, expected: AccessBinding): RenameSectionResult {
+        val trimmed = newName.trim()
+        val activeClient = synchronized(runtimeLock) {
+            if (_connection.value?.canRenameDepartment != true) return RenameSectionResult.Ignored
+            clientFor(expected)
+        } ?: return RenameSectionResult.Ignored
+        return try {
+            val sections = activeClient.renameSection(name, trimmed)
+            val committed = synchronized(runtimeLock) {
+                isServing(expected) && expected.runtime.commit { state ->
+                    state.withDeclaredSections(sections)
+                }
+            }
+            if (committed) RenameSectionResult.Renamed else RenameSectionResult.Ignored
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            val stillCurrent = synchronized(runtimeLock) { isServing(expected) }
+            if (stillCurrent) RenameSectionResult.Refused(error.message) else RenameSectionResult.Ignored
+        }
+    }
+
     suspend fun deleteSection(name: String, expected: AccessBinding): Boolean {
         val activeClient = synchronized(runtimeLock) {
             if (_connection.value?.canDeleteDepartment != true) return false

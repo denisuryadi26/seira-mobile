@@ -232,6 +232,33 @@ class ClientTest {
     }
 
     @Test
+    fun renameSectionSendsPatchWithPairedHeaderAndTrimmedName() = runBlocking {
+        server.enqueue(json("""{"sections":["Work","Growth"]}"""))
+
+        val updated = client.renameSection("R+D & Ops", "  Growth  ")
+
+        val request = server.takeRequest()
+        assertEquals("PATCH", request.method)
+        assertEquals("/api/sidebar-sections?section=R%2BD%20%26%20Ops", request.path)
+        assertEquals("Bearer device-token", request.getHeader("Authorization"))
+        assertEquals("1", request.getHeader("x-seira-companion"))
+        assertEquals("""{"name":"Growth"}""", request.body.readUtf8())
+        assertEquals(listOf("Work", "Growth"), updated)
+    }
+
+    @Test
+    fun renameSectionShowsTheServersRefusal() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(403).setHeader("Content-Type", "application/json")
+            .setBody("""{"error":"Renaming this department would change folder access."}"""))
+
+        val error = runCatching { client.renameSection("Sales", "Revenue") }.exceptionOrNull()
+
+        assertTrue(error is APIError.Status)
+        assertEquals(403, (error as APIError.Status).code)
+        assertEquals("Renaming this department would change folder access.", error.message)
+    }
+
+    @Test
     fun assignSectionAnsweredWithoutDepartmentNamesKeepsThemAbsent() = runBlocking {
         server.enqueue(json("""{"section":"","bots":[${botJson()}]}"""))
 

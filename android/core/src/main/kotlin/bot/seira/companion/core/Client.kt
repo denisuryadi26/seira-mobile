@@ -977,6 +977,21 @@ class CompanionClient(
         return send<SectionListResponse>(request).sections
     }
 
+    /**
+     * Rename one department on the paired server. The old name travels in the
+     * query, and the paired-device header keeps the server's access and
+     * folder-rule checks on. Returns the updated department names.
+     */
+    suspend fun renameSection(name: String, newName: String): List<String> {
+        val request = makeRequest(
+            "PATCH",
+            "/api/sidebar-sections",
+            listOf("section" to name),
+            body = buildJsonObject { put("name", newName.trim()) },
+        ).newBuilder().header(PAIRED_DEVICE_HEADER, "1").build()
+        return send<SectionListResponse>(request).sections
+    }
+
     suspend fun updateProfile(botId: String, patch: BotProfilePatch): Bot {
         val body = CompanionJson.encodeToJsonElement(BotProfilePatch.serializer(), patch).jsonObject
         return send<BotResponse>(
