@@ -611,6 +611,8 @@ class SessionRuntimeIsolationTest {
 
         val refused = Gate(status = 403, body = """{"error":"Renaming this department would change folder access."}""")
         val refusedSession = session(refused, Fleet(listOf(scout), emptyList(), sections = listOf("Ops")), active = adminServer)
+        refusedSession.openNotification(requireNotNull(NotificationTarget.from(scout.id, scout.threadId)))
+        assertEquals(listOf("Ops"), refusedSession.state.value.declaredSections)
         val refusedAccess = requireNotNull(refusedSession.accessBinding())
         refused.release()
 

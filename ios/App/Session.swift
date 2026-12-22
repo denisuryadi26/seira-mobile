@@ -2514,9 +2514,6 @@ final class Session: ObservableObject {
         }
     }
 
-    /// Create a sidebar section by assigning its complete starting set in one
-    /// request. The server commits the batch before returning, then these
-    /// folds make the roster move immediately instead of waiting for SSE.
     enum RenameSectionResult: Equatable {
         case renamed
         case refused(String)
@@ -2538,6 +2535,9 @@ final class Session: ObservableObject {
         }
     }
 
+    /// Create a sidebar section by assigning its complete starting set in one
+    /// request. The server commits the batch before returning, then these
+    /// folds make the roster move immediately instead of waiting for SSE.
     @discardableResult
     func assignSection(name: String, botIds: [String], reportsError: Bool = true) async -> [Bot]? {
         guard let client else { return nil }
