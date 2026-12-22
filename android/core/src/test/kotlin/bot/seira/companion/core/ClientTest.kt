@@ -648,6 +648,33 @@ class ClientTest {
     }
 
     @Test
+    fun refusalShowsOnlyValidTopLevelCodesOnce() = runBlocking {
+        val cases = listOf(
+            """{"error":"Denied","errorCode":"SEI-AUTH-101"}""" to "Denied (SEI-AUTH-101)",
+            """{"error":"Denied"}""" to "Denied",
+            """{"error":"Denied","errorCode":"SEI-auth-101"}""" to "Denied",
+            """{"error":"Denied","errorCode":"SEI-AUTH-600"}""" to "Denied",
+            """{"error":"Denied","errorCode":"SEI-AUTH-101\n"}""" to "Denied",
+            """{"error":"Denied","errorCode":{}}""" to "Denied",
+            """{"error":"Denied SEI-AUTH-101","errorCode":"SEI-AUTH-101"}""" to "Denied SEI-AUTH-101",
+            """{"error":{"code":"SEI-DATA-500","message":"Denied"}}""" to "Denied",
+            """{"error":{"code":"busy","message":"Denied"},"errorCode":"SEI-DATA-599"}""" to "Denied (SEI-DATA-599)",
+        )
+        for ((body, expected) in cases) {
+            server.enqueue(json(body, 403))
+            val failure = assertFailsWith<APIError.Status> { client.fleet() }
+            assertEquals(expected, failure.serverMessage, body)
+        }
+    }
+
+    @Test
+    fun aCapturedServerRefusalShowsItsCode() = runBlocking {
+        server.enqueue(json(fixtureText("pair-code-wrong"), 401))
+        val failure = assertFailsWith<APIError.Status> { client.fleet() }
+        assertEquals("pairing code is wrong or has expired; create a new one on the server (SEI-AUTH-101)", failure.serverMessage)
+    }
+
+    @Test
     fun opaqueIdsCannotReshapeTheRoute() = runBlocking {
         server.enqueue(json("""{"ok":true}"""))
         client.markBotRead("../../evil")
