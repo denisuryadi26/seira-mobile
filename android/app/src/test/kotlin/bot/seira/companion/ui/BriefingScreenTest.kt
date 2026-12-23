@@ -1,10 +1,13 @@
 package bot.seira.companion.ui
 
 import androidx.activity.ComponentActivity
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -19,6 +22,7 @@ import bot.seira.companion.core.BriefingThread
 import bot.seira.companion.core.BriefingView
 import bot.seira.companion.core.Session
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -46,8 +50,10 @@ class BriefingScreenTest {
     private val first = BriefBinding(Session.AccessBinding(Session.RuntimeBinding("c1", 1), 1), 0)
     private val second = BriefBinding(Session.AccessBinding(Session.RuntimeBinding("c1", 1), 1), 1)
     private var rendered by mutableStateOf<BriefBinding?>(first)
+    private val snackbar = SnackbarHostState()
+    private val undone = mutableListOf<Boolean>()
 
-    private fun show(view: BriefingView?, loaded: Boolean = true) {
+    private fun show(view: BriefingView?, loaded: Boolean = true, offerUndo: Boolean = false) {
         compose.setContent {
             CompanionTheme {
                 BriefingDeckContent(
@@ -62,7 +68,9 @@ class BriefingScreenTest {
                     onLater = { card, _ -> later += card.id },
                     onPrimary = { card, bound -> primary += card.id; primaryBindings += bound },
                     onOpenBrief = { _, bound -> opened += bound },
+                    undoBar = { BriefingUndoBar(snackbar) },
                 )
+                if (offerUndo) LaunchedEffect(Unit) { undone += snackbar.offerUndo("Skipped", "Undo") }
             }
         }
     }
@@ -175,5 +183,49 @@ class BriefingScreenTest {
         compose.onNodeWithTag(BRIEFING_OPEN_BRIEF_TAG).performClick()
 
         assertEquals(listOf(first), opened)
+    }
+
+    @Test
+    fun theUndoOfferLeavesTheButtonsOfTheNextCardFree() {
+        show(BriefingView(cards = listOf(act)), offerUndo = true)
+
+        compose.onNodeWithText("Skipped").assertIsDisplayed()
+        val offer = compose.onNodeWithTag(BRIEFING_UNDO_TAG).getUnclippedBoundsInRoot()
+        val main = compose.onNodeWithTag(BRIEFING_PRIMARY_TAG).getUnclippedBoundsInRoot()
+        assertTrue("offer ends at ${offer.bottom}, button starts at ${main.top}", offer.bottom <= main.top)
+        compose.onNodeWithTag(BRIEFING_SKIP_TAG).performClick()
+        assertEquals(listOf("a"), skipped)
+    }
+
+    @Test
+    fun aSwipeTakesTheUndoOfferAwayWithoutUndoing() {
+        show(BriefingView(cards = listOf(act)), offerUndo = true)
+
+        compose.onNodeWithTag(BRIEFING_UNDO_TAG).performTouchInput { swipeRight() }
+        compose.waitForIdle()
+
+        compose.onNodeWithText("Skipped").assertDoesNotExist()
+        assertEquals(listOf(false), undone)
+    }
+
+    @Test
+    fun theUndoOfferEndsByItselfAfterTenSeconds() {
+        compose.mainClock.autoAdvance = false
+        show(BriefingView(cards = listOf(act)), offerUndo = true)
+        compose.mainClock.advanceTimeBy(9_000)
+        compose.onNodeWithText("Skipped").assertExists()
+
+        compose.mainClock.advanceTimeBy(2_500)
+
+        compose.onNodeWithText("Skipped").assertDoesNotExist()
+        assertEquals(listOf(false), undone)
+    }
+
+    @Test
+    fun theUndoButtonTakesTheOffer() {
+        show(BriefingView(cards = listOf(act)), offerUndo = true)
+        compose.onNodeWithText("Undo").performClick()
+        compose.waitForIdle()
+        assertEquals(listOf(true), undone)
     }
 }
