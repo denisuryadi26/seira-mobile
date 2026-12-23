@@ -142,7 +142,7 @@ sealed interface BoardAnswer {
     data object Failed : BoardAnswer
 
     companion object {
-        private const val ADMIN_ONLY = "forbidden: this session lacks the admin scope"
+        internal const val ADMIN_ONLY = "forbidden: this session lacks the admin scope"
 
         /**
          * A server without the route answers 404 to an owner's phone. To a client session it answers 403 and asks for

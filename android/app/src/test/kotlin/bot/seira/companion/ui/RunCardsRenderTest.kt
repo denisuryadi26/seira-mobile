@@ -9,7 +9,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasProgressBarRangeInfo
@@ -67,6 +70,9 @@ class RunCardsRenderTest {
           {"seq":2,"title":"Invoice April","status":"running","threadId":"thread-child-2"},
           {"seq":3,"title":"Invoice May","status":"queued"}]}"""
 
+    @Volatile
+    private var burstRoute = true
+
     @Before
     fun start() {
         Settings.Global.putFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
@@ -78,7 +84,8 @@ class RunCardsRenderTest {
                     path == "/api/instances" -> json("""{"instances":[]}""")
                     path == "/api/live/call" -> json("""{"call":null}""")
                     path.startsWith("/api/threads/") -> json("""{"messages":[],"hasMore":false}""")
-                    path == "/api/bursts/burst-1" -> json(burstChildren)
+                    path == "/api/bursts/burst-1" -> if (burstRoute) json(burstChildren) else json("""{"error":"no route: GET $path"}""", 404)
+                    path == "/api/bursts/burst-1/run" -> json("""{"error":"Already running"}""", 409)
                     else -> MockResponse().setResponseCode(404)
                 }
             }
@@ -137,6 +144,7 @@ class RunCardsRenderTest {
             total = total, requested = total, parallel = 2, modelName = "Fast model", estimateMinutes = 4,
             counts = counts, sample = listOf("Invoice March", "Invoice April"),
         ),
+        text = "Burst ready: $total tasks.",
     )
 
     private fun callMessage() = Message(
@@ -200,6 +208,34 @@ class RunCardsRenderTest {
         compose.onNodeWithText(text(R.string.chat_burst_cancel_all)).assertIsDisplayed()
         compose.onNodeWithText(text(R.string.chat_burst_show_tasks)).assertIsDisplayed()
         absent(text(R.string.chat_burst_run))
+    }
+
+    @Test
+    fun aScreenReaderGetsTheTaskNameAndTheStatusApart() {
+        show(burst("running", mapOf("done" to 2, "running" to 2, "queued" to 1)))
+        val title = compose.onNodeWithText("Burst: Summarise every invoice", useUnmergedTree = true).fetchSemanticsNode()
+        assertEquals(null, title.config.getOrNull(SemanticsProperties.ContentDescription))
+        compose.onNodeWithText("2 of 5 done", useUnmergedTree = true)
+            .assert(hasContentDescription(text(R.string.chat_burst_status_label, "2 of 5 done")))
+    }
+
+    @Test
+    fun aComputerWithoutTheBurstRouteGetsThePlainText() {
+        burstRoute = false
+        show(burst("preview"))
+        compose.waitFor { compose.onAllNodes(hasText("Burst ready: 5 tasks.")).fetchSemanticsNodes().isNotEmpty() }
+        absent(text(R.string.chat_burst_run))
+        absent("Burst: Summarise every invoice")
+    }
+
+    @Test
+    fun theEditSheetDoesNotShowTheErrorOfAFailedRun() {
+        show(burst("preview"))
+        compose.onNodeWithText(text(R.string.chat_burst_run)).performClick()
+        compose.waitFor { compose.onAllNodes(hasText("Already running")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText(text(R.string.chat_burst_edit)).performClick()
+        compose.waitFor { compose.onAllNodes(hasText(text(R.string.chat_burst_save))).fetchSemanticsNodes().isNotEmpty() }
+        absent("Already running")
     }
 
     @Test
