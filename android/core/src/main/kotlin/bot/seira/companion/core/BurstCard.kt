@@ -3,6 +3,7 @@ package bot.seira.companion.core
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.Serializable
 
 /**
@@ -73,6 +74,21 @@ sealed interface BurstOutcome {
     data class Failed(val message: String?) : BurstOutcome
 }
 
+/**
+ * The computer is older than the burst route. Its companion answers an unlisted route with 404 "no route: …"; a
+ * server asks a client session for the admin scope. A 404 with other words is about the burst.
+ */
+internal val APIError.lacksBurstRoute: Boolean
+    get() {
+        val status = this as? APIError.Status ?: return false
+        val message = status.serverMessage ?: return false
+        return when (status.code) {
+            404 -> message.startsWith("no route")
+            403 -> message.startsWith(BoardAnswer.ADMIN_ONLY)
+            else -> false
+        }
+    }
+
 object Bursts {
     const val TASK_LIMIT = 120
     const val MIN_ITEMS = 2
@@ -80,6 +96,25 @@ object Bursts {
     /** The lines of the Items field: one task each, blanks dropped. */
     fun parseItems(text: String): List<String> =
         text.lines().map { it.trim() }.filter { it.isNotEmpty() }
+
+    /**
+     * The items field for a plan. A task may hold line breaks, and the field has one task per line, so each task
+     * becomes one line.
+     */
+    fun itemsText(items: List<String>): String = items.joinToString("\n", transform = ::oneLine)
+
+    /** The plan to save. A line the person did not change is sent as the computer wrote it, with its line breaks. */
+    fun edit(instructions: String, itemsText: String, of: BurstView): BurstEdit {
+        val originals = of.items.asReversed().associateBy(::oneLine)
+        return BurstEdit(instructions, parseItems(itemsText).map { originals[it] ?: it })
+    }
+
+    private fun oneLine(text: String): String = text
+        .map { if (it.isWhitespace()) ' ' else it }
+        .joinToString("")
+        .split(' ')
+        .filter { it.isNotEmpty() }
+        .joinToString(" ")
 
     fun canSave(items: List<String>, busy: Boolean): Boolean = !busy && items.size >= MIN_ITEMS
 
@@ -124,4 +159,7 @@ class BurstActionRunner(
         }
         return outcome is BurstOutcome.Done
     }
+
+    /** Drops the error of an earlier press. */
+    fun clearError() = _state.update { if (it.busy) it else State() }
 }

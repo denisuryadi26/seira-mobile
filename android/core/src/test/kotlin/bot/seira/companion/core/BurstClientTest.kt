@@ -5,8 +5,10 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
@@ -14,8 +16,11 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.mockwebserver.SocketPolicy
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class BurstClientTest {
@@ -113,6 +118,65 @@ class BurstClientTest {
         server.enqueue(json("""{"error":"gone"}""", code = 404))
         assertNull(session.burstView("bu-1"))
         assertNull(session.burstView("../x"))
+    }
+
+    @Test
+    fun onlyAComputerWithoutTheRouteLacksIt() {
+        val answers = listOf(
+            Triple("no route: GET /api/bursts/bu-1", 404, true),
+            Triple("forbidden: this session lacks the admin scope", 403, true),
+            Triple("That burst is gone.", 404, false),
+            Triple("Only the owner can answer this.", 403, false),
+            Triple("no route", 500, false),
+            Triple(null, 404, false),
+        )
+        for ((message, code, lacks) in answers) {
+            assertEquals(lacks, APIError.Status(code, message).lacksBurstRoute, "$code $message")
+        }
+        assertFalse(APIError.Transport("no route to host").lacksBurstRoute)
+    }
+
+    @Test
+    fun aComputerWithoutTheRouteIsAskedOnce() = runTest {
+        val session = session()
+        server.enqueue(json("""{"error":"no route: GET /api/bursts/bu-1"}""", code = 404))
+        session.checkBurstRoute("bu-1")
+        session.checkBurstRoute("bu-2")
+        assertTrue(session.burstRouteMissing.value)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun aBurstThatIsGoneKeepsTheCards() = runTest {
+        val session = session()
+        server.enqueue(json("""{"error":"That burst is gone."}""", code = 404))
+        session.checkBurstRoute("bu-1")
+        assertFalse(session.burstRouteMissing.value)
+    }
+
+    @Test
+    fun aCheckWithoutAnAnswerIsAskedAgain() = runTest {
+        val session = session()
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START))
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START))
+        session.checkBurstRoute("bu-1")
+        assertFalse(session.burstRouteMissing.value)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = json("""{"error":"no route: GET /api/bursts/bu-1"}""", code = 404)
+        }
+        session.checkBurstRoute("bu-1")
+        assertTrue(session.burstRouteMissing.value)
+    }
+
+    @Test
+    fun aRefusedPairingSignsThePhoneOutFromTheTaskListAndTheCheck() = runTest {
+        val reads: List<suspend (Session) -> Unit> = listOf({ it.burstView("bu-1") }, { it.checkBurstRoute("bu-1") })
+        for (read in reads) {
+            val session = session()
+            server.enqueue(json("""{"error":"unauthorized"}""", code = 401))
+            read(session)
+            assertEquals(Session.Status.Unauthorized, session.status.value)
+        }
     }
 
     @Test

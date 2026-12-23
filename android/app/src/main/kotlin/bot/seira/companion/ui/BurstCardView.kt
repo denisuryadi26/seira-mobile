@@ -62,6 +62,7 @@ import bot.seira.companion.core.BurstView
 import bot.seira.companion.core.Bursts
 import bot.seira.companion.core.GoalRuns
 import bot.seira.companion.core.Message
+import bot.seira.companion.core.Session
 import bot.seira.companion.core.ThreadRef
 import kotlinx.coroutines.launch
 
@@ -77,7 +78,8 @@ internal fun burstChildStatusRes(status: String): Int? = when (status) {
 /**
  * One burst in its chat: a preview with Run, Edit and Cancel, then a progress
  * card with Show tasks, Retry failed and Cancel all. Show tasks and Edit open a
- * bottom sheet. The caller shows `text` instead when [card] is missing.
+ * bottom sheet. The caller shows `text` instead when the card is missing, or
+ * when the computer has no burst route.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -90,6 +92,10 @@ internal fun BurstCardView(message: Message, card: BurstCard, openThread: ((Thre
         BurstActionRunner({ action, edit -> session.burstAction(card.burstId, action, edit) }, fallback)
     }
     val request by runner.state.collectAsState()
+    val status by session.status.collectAsState()
+    LaunchedEffect(card.burstId, status) {
+        if (status is Session.Status.Live) session.checkBurstRoute(card.burstId)
+    }
     var showTasks by remember(message.id) { mutableStateOf(false) }
     var editing by remember(message.id) { mutableStateOf(false) }
 
@@ -121,7 +127,6 @@ internal fun BurstCardView(message: Message, card: BurstCard, openThread: ((Thre
             }
             Text(
                 stringResource(R.string.chat_burst_title, GoalRuns.compact(card.task, Bursts.TASK_LIMIT)),
-                modifier = Modifier.semantics { contentDescription = description },
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 2,
@@ -146,7 +151,12 @@ internal fun BurstCardView(message: Message, card: BurstCard, openThread: ((Thre
                 )
             }
         } else {
-            Text(headline, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text(
+                headline,
+                modifier = Modifier.semantics { contentDescription = description },
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+            )
             burstCountsLine(card)?.let { Text(it, fontSize = 12.sp, color = secondaryTint) }
             if (failedNames.isNotEmpty()) {
                 val more = card.failedMore ?: 0
@@ -184,6 +194,7 @@ internal fun BurstCardView(message: Message, card: BurstCard, openThread: ((Thre
                     modifier = Modifier.heightIn(min = MIN_TOUCH_TARGET),
                     onClick = {
                         haptics.play(TactileAction.TOGGLE_ACTIVITY_RUN)
+                        runner.clearError()
                         editing = true
                     },
                 ) { Text(stringResource(R.string.chat_burst_edit), fontSize = 13.sp) }
@@ -393,7 +404,7 @@ private fun BurstEditSheet(
                 }
             } else {
                 var instructions by remember(loaded) { mutableStateOf(loaded.instructions) }
-                var items by remember(loaded) { mutableStateOf(loaded.items.joinToString("\n")) }
+                var items by remember(loaded) { mutableStateOf(Bursts.itemsText(loaded.items)) }
                 val lines = Bursts.parseItems(items)
                 OutlinedTextField(
                     value = instructions,
@@ -416,7 +427,7 @@ private fun BurstEditSheet(
                     Button(
                         enabled = Bursts.canSave(lines, busy),
                         modifier = Modifier.heightIn(min = MIN_TOUCH_TARGET),
-                        onClick = { onSave(BurstEdit(instructions, lines)) },
+                        onClick = { onSave(Bursts.edit(instructions, items, of = loaded)) },
                     ) { Text(stringResource(R.string.chat_burst_save)) }
                     TextButton(
                         enabled = !busy,

@@ -105,6 +105,36 @@ class BurstCardTest {
     }
 
     @Test
+    fun anUnchangedTaskKeepsItsLineBreaks() {
+        val view = BurstView(items = listOf("Read page 1\nand page 2", "Read page 3"))
+        val text = Bursts.itemsText(view.items)
+        assertEquals("Read page 1 and page 2\nRead page 3", text)
+        assertEquals(BurstEdit("Be brief", view.items), Bursts.edit("Be brief", text, view))
+        assertEquals(
+            listOf("Read page 1\nand page 2", "Read page 3 and 4"),
+            Bursts.edit("", "$text and 4", view).items,
+        )
+    }
+
+    @Test
+    fun clearingDropsTheErrorOfAnEarlierPressButNotARunningOne() = runTest {
+        val gate = CompletableDeferred<BurstOutcome>()
+        var next: suspend () -> BurstOutcome = { BurstOutcome.Failed("Already running") }
+        val runner = BurstActionRunner({ _, _ -> next() }, "fallback")
+        runner.press(BurstAction.RUN)
+        runner.clearError()
+        assertEquals(BurstActionRunner.State(), runner.state.value)
+
+        next = { gate.await() }
+        val press = async { runner.press(BurstAction.RUN) }
+        runCurrent()
+        runner.clearError()
+        assertTrue(runner.state.value.busy)
+        gate.complete(BurstOutcome.Done)
+        assertTrue(press.await())
+    }
+
+    @Test
     fun buttonsStayOffWhileARequestRuns() = runTest {
         val gate = CompletableDeferred<BurstOutcome>()
         val seen = mutableListOf<BurstAction>()

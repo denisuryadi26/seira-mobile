@@ -77,3 +77,18 @@ place, and an id that this build does not know, shows the text of the message.
 - By hand: ask a bot where the AI settings are. The card shows "Settings → AI"
   without Open. Ask where the automations are. Open shows Threads & Routines, and
   Back returns to the chat.
+
+## Burst card
+
+A line of kind `burst` shows a preview with Run, Edit and Cancel. After Run it
+shows the progress with Show tasks, and with Retry failed and Cancel all when
+they apply. A computer that answers "no route" to `GET /api/bursts/:id` gets
+the text of the message instead. The app asks this once, when the first card
+shows.
+
+- `BurstCardTest` and `BurstClientTest` (`:core`) check the edit of a task with
+  line breaks, the button runner, the missing route and a refused pairing.
+- `RunCardsRenderTest` (`:app`) checks the cards, the plain text, the edit sheet
+  after a failed Run, and what a screen reader gets.
+- By hand: ask a bot for `/burst` with a few tasks. Edit only the instructions,
+  save, and check that the number of tasks did not change.

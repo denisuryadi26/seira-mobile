@@ -597,7 +597,8 @@ private fun MessageContent(
         }
         Message.Kind.BURST -> {
             val burst = message.burst
-            if (burst != null) {
+            val routeMissing by LocalCompanion.current.session.burstRouteMissing.collectAsState()
+            if (burst != null && !routeMissing) {
                 BurstCardView(message, burst, openThread)
             } else if (!message.text.isNullOrEmpty()) {
                 TextBubble(chat, message, startsRun, replyBot, openLink, openAttachment)

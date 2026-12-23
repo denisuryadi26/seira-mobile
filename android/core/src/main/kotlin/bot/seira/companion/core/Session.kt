@@ -237,6 +237,14 @@ class Session(
     private var boardReads = 0
     private var boardCommitted = 0
 
+    private val _burstRouteMissing = MutableStateFlow(false)
+
+    /** True once the active computer said that it has no burst route for a phone. */
+    val burstRouteMissing: StateFlow<Boolean> = _burstRouteMissing.asStateFlow()
+
+    /** The runtime [checkBurstRoute] already asked. Guarded by [runtimeLock]. */
+    private var burstRouteAskedFor: RuntimeBinding? = null
+
     private val _runtimeEpoch = MutableStateFlow(0)
 
     /**
@@ -293,7 +301,13 @@ class Session(
     private fun retireRuntimeLocked() {
         _archiveAccess.value = null
         _board.value = BoardState()
+        forgetBurstRouteLocked()
         _runtimeEpoch.value += 1
+    }
+
+    private fun forgetBurstRouteLocked() {
+        burstRouteAskedFor = null
+        _burstRouteMissing.value = false
     }
 
     /** Commit a result to the state only while its runtime is the active one. */
@@ -1408,6 +1422,8 @@ class Session(
                                 if (generation != streamGeneration) return@collect
                                 _reportContext.update { it + 1 }
                                 turnRecovery.value = recovery
+                                // The computer may have restarted into a version with the burst route.
+                                if (!hello.resumed) forgetBurstRouteLocked()
                                 _status.value = Status.Live
                                 val directAdmin = _connection.value?.let { it.pairedWithServer && it.canAdminister } == true
                                 _archiveAccess.value = if (hello.botArchiveRestore && directAdmin && activeClient === client) {
@@ -2522,14 +2538,45 @@ class Session(
         }
     }
 
+    /** Asks once per runtime whether the computer lets a phone read a burst. A check that got no answer is asked again. */
+    suspend fun checkBurstRoute(burstId: String) {
+        val (activeClient, binding) = synchronized(runtimeLock) {
+            val current = bound() ?: return
+            if (burstRouteAskedFor == current.binding) return
+            burstRouteAskedFor = current.binding
+            current
+        }
+        var answered = false
+        try {
+            activeClient.burst(burstId)
+            answered = true
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            answered = error !is APIError.Transport
+            binding.noteBurstFailure(error)
+        } finally {
+            if (!answered) {
+                synchronized(runtimeLock) { if (burstRouteAskedFor == binding) burstRouteAskedFor = null }
+            }
+        }
+    }
+
+    private fun RuntimeBinding.noteBurstFailure(error: Throwable) {
+        if (error !is APIError) return
+        if (error.isUnauthorized) markUnauthorized()
+        if (error.lacksBurstRoute) synchronized(runtimeLock) { if (isCurrentLocked()) _burstRouteMissing.value = true }
+    }
+
     /** The parts of a burst, or null when the computer cannot be asked right now. */
     suspend fun burstView(burstId: String): BurstView? {
-        val activeClient = client ?: return null
+        val (activeClient, binding) = bound() ?: return null
         return try {
             activeClient.burst(burstId)
         } catch (error: CancellationException) {
             throw error
-        } catch (_: Throwable) {
+        } catch (error: Throwable) {
+            binding.noteBurstFailure(error)
             null
         }
     }
@@ -2542,13 +2589,9 @@ class Session(
             BurstOutcome.Done
         } catch (error: CancellationException) {
             throw error
-        } catch (error: APIError) {
-            if (error.isUnauthorized) {
-                binding.markUnauthorized()
-            }
+        } catch (error: Throwable) {
+            binding.noteBurstFailure(error)
             BurstOutcome.Failed((error as? APIError.Status)?.serverMessage)
-        } catch (_: Throwable) {
-            BurstOutcome.Failed(null)
         }
     }
 
