@@ -18,9 +18,10 @@ final class WorkflowUITests: XCTestCase {
         scroll(to: run, in: app)
         recordScreenshot("Workflow runs", in: app)
 
+        let tapped = run.frame
         run.tap()
         let status = app.staticTexts["workflow-run-status"]
-        XCTAssertTrue(status.waitForExistence(timeout: 10))
+        XCTAssertTrue(status.waitForExistence(timeout: 10), "tapped \(tapped) in \(app.frame): \(app.debugDescription)")
         XCTAssertEqual(status.label, "Failed at Forge")
         recordScreenshot("Workflow run", in: app)
         let again = app.buttons["workflow-again-publish"]
@@ -73,8 +74,75 @@ final class WorkflowUITests: XCTestCase {
     }
 
     @MainActor
+    func testNewWordsOfAStepAreSaved() {
+        let app = launchAutomations("full")
+        openStep("skip", in: app, named: "Workflow, steps to change")
+        let text = app.descendants(matching: .any)["workflow-words-text"].firstMatch
+        XCTAssertTrue(text.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["workflow-words-save"].isEnabled, "nothing changed yet")
+        text.tap()
+        text.typeText(" See you next Friday.")
+        recordScreenshot("Workflow step, new words", in: app)
+        app.buttons["workflow-words-save"].tap()
+        XCTAssertTrue(app.buttons["workflow-words-save"].waitForNonExistence(timeout: 10))
+        let step = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ AND label CONTAINS %@", "workflow-step-skip", "See you next Friday."
+        )).firstMatch
+        XCTAssertTrue(step.waitForExistence(timeout: 5))
+        recordScreenshot("Workflow, new words saved", in: app)
+    }
+
+    @MainActor
+    func testAFailedSaveKeepsTheTextAndSaysWhy() {
+        for (kind, words) in [
+            ("words-changed", "This workflow changed in the meantime."),
+            ("words-refused", "You can chat with Forge, but not change it."),
+            ("words-missing", "Update Seira on it.")
+        ] {
+            let app = launchAutomations(kind)
+            openStep("publish", in: app)
+            let text = app.descendants(matching: .any)["workflow-words-text"].firstMatch
+            XCTAssertTrue(text.waitForExistence(timeout: 5))
+            text.tap()
+            text.typeText(" Tell the team.")
+            app.buttons["workflow-words-save"].tap()
+            let problem = app.staticTexts["workflow-words-problem"]
+            XCTAssertTrue(problem.waitForExistence(timeout: 10), kind)
+            XCTAssertTrue(problem.label.contains(words), problem.label)
+            XCTAssertTrue((text.value as? String ?? "").contains("Tell the team."), kind)
+            XCTAssertEqual(app.staticTexts["workflow-words-newer"].exists, kind == "words-changed", kind)
+            recordScreenshot("Workflow step, \(kind)", in: app)
+        }
+    }
+
+    @MainActor
+    func testAnOlderComputerOffersNoChange() {
+        let app = launchAutomations("words-old")
+        let row = app.buttons["workflow-row-preview-digest"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        XCTAssertTrue(app.buttons["workflow-start-preview-routine"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["workflow-step-collect"].waitForExistence(timeout: 3))
+        recordScreenshot("Workflow on an older computer", in: app)
+    }
+
+    @MainActor
+    private func openStep(_ id: String, in app: XCUIApplication, named name: String? = nil) {
+        let row = app.buttons["workflow-row-preview-digest"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        XCTAssertTrue(app.buttons["workflow-step-collect"].waitForExistence(timeout: 10))
+        let step = app.buttons["workflow-step-\(id)"]
+        scroll(to: step, in: app)
+        if let name { recordScreenshot(name, in: app) }
+        step.tap()
+    }
+
+    @MainActor
     private func scroll(to element: XCUIElement, in app: XCUIApplication) {
-        for _ in 0..<6 where !(element.exists && element.isHittable) { app.swipeUp() }
+        // Clear of the tab bar too: a row behind it can count as hittable while the bar takes the tap.
+        let clear = app.frame.maxY - 140
+        for _ in 0..<6 where !(element.exists && element.isHittable && element.frame.maxY < clear) { app.swipeUp() }
         XCTAssertTrue(element.waitForExistence(timeout: 5))
     }
 
